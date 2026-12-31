@@ -12,9 +12,13 @@
 //!   date ([`Status::Outdated`]); metadata alone does not make it so, as Photos reads a picture's metadata only when it
 //!   is added.
 //! - **Where it is kept.** `apple-photos.json` beside the library ([`RECORD_FILE`]), not in the catalog: the ids are
-//!   those of this Mac's Photos library and mean nothing anywhere else. Each run first asks Photos which copies are
-//!   still there: one deleted in Photos is forgotten, and made again in the same run while its photo is still part of
-//!   the sync (LightCraft decides what is in Photos; `applePhotos.remove` is how a photo leaves).
+//!   those of this Mac's Photos library and mean nothing anywhere else.
+//! - **Deletions go both ways.** A copy deleted in Photos is a photo the user took out: its record goes and it stays out
+//!   of the sync until `applePhotos.keep` ([`look`] and each run ask Photos which copies are still there). When neither
+//!   another copy nor the album is there, this is not the Photos library the record is about (a library moved to another
+//!   Mac): nothing is taken out, and only a run the user starts makes the copies again. A photo moved to LightCraft's
+//!   Recently Deleted has its copy deleted [`TIDY_SECS`] after the last such deletion, so that a cull is one question
+//!   from macOS; restored, it gets a copy again.
 //! - **Never twice.** Before a picture is added, the worker claims the photo with a file in [`ADDING_DIR`] beside the
 //!   record, and writes the picture's id into it when Photos answers. The file goes once the record holding the id is
 //!   saved, so a failed save, a stopped run, another library or a quit loses no id ([`absorb`]). A claim without an id
@@ -31,7 +35,8 @@
 //!   failed, or whose run was stopped, is not tried again by itself until it changes; after a run that could not go on,
 //!   automatic runs wait for one the user starts.
 //! - **Permission.** The first run asks the user for the Photos library through macOS; an automatic run never asks, it
-//!   waits until a run the user started has been allowed. It never deletes: macOS asks the user to confirm that.
+//!   waits until a run the user started has been allowed. macOS asks the user to confirm each deletion; one that is
+//!   declined is not asked about again by itself.
 //!
 //! The Photos library is behind [`Library`]: [`System`] in the app (`lightcraft-applephotos`, PhotoKit), a fake in
 //! tests. Not in the web build.
@@ -68,6 +73,13 @@ const STILL_THERE: &str = "the copy is still in Apple Photos: choose Remove the 
 pub const SETTLE_SECS: i64 = 120;
 /// The same for a photo that is not open: edits that come one after another (quick develop keys) make one send.
 pub const LEAVE_SECS: i64 = 5;
+/// How long after the last photo was moved to Recently Deleted an automatic run deletes the copies: macOS asks about each
+/// deletion, so those of one cull go together.
+pub const TIDY_SECS: i64 = 30;
+/// How often an idle pump asks Photos which copies are still there.
+pub const LOOK_EVERY: Duration = Duration::from_secs(30);
+/// Why an automatic run stops when Photos has none of what the record names.
+const OTHER_LIBRARY: &str = "none of the copies are in this Mac's Photos library: File → Sync with Apple Photos Now adds them again";
 /// How often an idle pump looks for photos an automatic run should send.
 pub const AUTO_EVERY: Duration = Duration::from_secs(5);
 /// Photos handed to the worker ahead of the one it is on.
@@ -82,6 +94,8 @@ pub trait Library: Send + Sync {
     fn access(&self, ask: bool) -> Result<Access, PhotosError>;
     /// For each picture id, whether the picture is still in the library.
     fn present(&self, ids: &[String]) -> Result<Vec<bool>, PhotosError>;
+    /// Whether the album with that id is still in the library.
+    fn has_album(&self, id: &str) -> Result<bool, PhotosError>;
     /// The id of the album named `title` (`known`: the id it had last time), made when there is none.
     fn album(&self, known: Option<&str>, title: &str) -> Result<String, PhotosError>;
     /// Add the picture in `file`, into the album with that id; returns the picture's id.
@@ -101,6 +115,9 @@ impl Library for System {
     }
     fn present(&self, ids: &[String]) -> Result<Vec<bool>, PhotosError> {
         lightcraft_applephotos::present(ids)
+    }
+    fn has_album(&self, id: &str) -> Result<bool, PhotosError> {
+        lightcraft_applephotos::has_album(id)
     }
     fn album(&self, known: Option<&str>, title: &str) -> Result<String, PhotosError> {
         lightcraft_applephotos::album(known, title)
@@ -345,6 +362,9 @@ struct Record {
     /// Photos the user removed: they get none, whatever the rule.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     left_out: BTreeSet<u64>,
+    /// Photos in Recently Deleted whose copy the user told macOS to keep: an automatic run doesn't ask again.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    declined: BTreeSet<u64>,
 }
 
 /// A file in [`ADDING_DIR`], named by the photo's id: a picture of it is being added, or was.
@@ -477,8 +497,12 @@ enum Work {
 
 /// What the worker says.
 enum Outcome {
-    /// These photos' copies are no longer in Photos.
+    /// These photos' copies are no longer in Photos, and are to be made again.
     Missing(Vec<PhotoId>),
+    /// The user deleted these photos' copies in Photos.
+    Deleted(Vec<PhotoId>),
+    /// The same, found when the photo's copy was to be replaced.
+    Gone(PhotoId),
     /// The library may be used and the copies were looked for: said once, before any work is answered.
     Ready,
     /// The album new copies go into.
@@ -523,6 +547,8 @@ struct Job {
     flying: HashSet<PhotoId>,
     /// The photos whose copies this run deletes.
     removing: HashSet<PhotoId>,
+    /// Those among them deleted because their photo is in Recently Deleted: restored, it gets a copy again.
+    tidy: HashSet<PhotoId>,
     /// The library's originals as of that catalog revision: looked at once, not for every photo.
     originals: Option<(u64, Arc<crate::originals::OriginalGuard>)>,
     /// The worker has looked at the Photos library ([`Outcome::Ready`]): until then the run is not over, even with
@@ -593,6 +619,9 @@ pub(crate) struct PhotosSync {
     settled: BTreeSet<u64>,
     /// When to try a failed save or an open claim again.
     retry_next: Option<Instant>,
+    /// A look at which copies are still in Photos that has not answered yet: the ones that are gone, with their pictures.
+    looking: Option<mpsc::Receiver<Vec<(PhotoId, String)>>>,
+    look_next: Option<Instant>,
 }
 
 /// The photo the user is working on.
@@ -637,6 +666,19 @@ impl PhotosSync {
         self.record.copies.contains_key(&p.id.0) || self.record.kept.contains(&p.id.0) || self.settings.matches(p)
     }
 
+    /// Photo `id`'s copy is gone from Photos. `out`: and the photo is to stay without one.
+    fn taken_out(&mut self, id: PhotoId, out: bool) {
+        self.record.copies.remove(&id.0);
+        self.record.declined.remove(&id.0);
+        if out {
+            self.record.kept.remove(&id.0);
+            self.record.left_out.insert(id.0);
+        }
+        self.failures.remove(&id);
+        self.unsaved = true;
+        self.touched();
+    }
+
     /// Whether this library uses the sync at all.
     fn in_use(&self) -> bool {
         self.settings.add != Auto::Chosen || !self.record.kept.is_empty() || !self.record.copies.is_empty()
@@ -676,6 +718,10 @@ impl PhotosSync {
     fn status(&mut self, p: &Photo) -> Status {
         if eligible(p) && self.still_there(p.id) {
             return Status::Failed;
+        }
+        // (its copy goes with the next automatic run, or stays when the user declined that)
+        if p.deleted && self.record.copies.contains_key(&p.id.0) {
+            return Status::Current;
         }
         if !self.wanted(p) {
             return Status::None;
@@ -843,6 +889,8 @@ fn follow_library(s: &mut Session) {
     st.unsure.clear();
     st.settled.clear();
     st.retry_next = None;
+    st.looking = None;
+    st.look_next = None;
     st.path = s.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.join(RECORD_FILE));
     st.record = Record::default();
     st.library = Some(Arc::clone(&s.library_identity));
@@ -1018,6 +1066,12 @@ struct Plan {
     album: Option<AlbumRecord>,
     /// The copies to look for in Photos: the photo and its picture's id.
     copies: Vec<(PhotoId, String)>,
+    /// The user named the photos: a copy deleted in Photos is made again.
+    named: bool,
+    /// The run started by itself.
+    automatic: bool,
+    /// The album of the record, in whichever library it was made.
+    known_album: Option<String>,
     /// [`ADDING_DIR`] of the library.
     claims: PathBuf,
 }
@@ -1025,7 +1079,7 @@ struct Plan {
 /// The worker: looks whether the library may be used and which copies are still in it, then does each piece of work it
 /// is handed until the session hangs up or stops it.
 fn work(lib: Arc<dyn Library>, plan: Plan, cancel: Arc<AtomicBool>, rx: mpsc::Receiver<Work>, tx: mpsc::Sender<Outcome>) {
-    let Plan { ask, album, copies, claims } = plan;
+    let Plan { ask, album, copies, named, automatic, known_album, claims } = plan;
     let say = |o: Outcome| tx.send(o).is_ok();
     match lib.access(ask) {
         Ok(Access::Allowed) => {}
@@ -1038,13 +1092,26 @@ fn work(lib: Arc<dyn Library>, plan: Plan, cancel: Arc<AtomicBool>, rx: mpsc::Re
             return;
         }
     }
-    // copies deleted in Photos since they were made: the session plans them again
+    // copies no longer in Photos: taken out by the user, or (named, or in another Photos library) to be made again
+    let mut again = named;
     let (photos, assets): (Vec<PhotoId>, Vec<String>) = copies.into_iter().unzip();
     match lib.present(&assets) {
         Ok(there) => {
+            let same = same_library(lib.as_ref(), &there, known_album.as_deref());
+            again |= !same;
             let missing: Vec<PhotoId> = photos.into_iter().zip(there).filter(|(_, there)| !there).map(|(photo, _)| photo).collect();
-            if !missing.is_empty() && !say(Outcome::Missing(missing)) {
-                return;
+            if !missing.is_empty() {
+                let outcome = match (named, same, automatic) {
+                    (false, true, _) => Outcome::Deleted(missing),
+                    (false, false, true) => {
+                        say(Outcome::Stopped(OTHER_LIBRARY.to_string()));
+                        return;
+                    }
+                    _ => Outcome::Missing(missing),
+                };
+                if !say(outcome) {
+                    return;
+                }
             }
         }
         Err(e) if fatal(&e) => {
@@ -1095,16 +1162,16 @@ fn work(lib: Arc<dyn Library>, plan: Plan, cancel: Arc<AtomicBool>, rx: mpsc::Re
                 let tried = stamp.clone();
                 let replaced = match &asset {
                     Some(id) => match lib.replace(&[Replacement { id: id.clone(), file: file.clone() }]) {
-                        Ok(()) => Some(Ok(())),
-                        // deleted in Photos since: it is added again below
+                        Ok(()) => Some(Ok(Outcome::Replaced { photo, stamp: stamp.clone() })),
+                        // no longer in Photos
+                        Err(PhotosError::Gone(_)) if !again => Some(Ok(Outcome::Gone(photo))),
                         Err(PhotosError::Gone(_)) => None,
                         Err(e) => Some(Err(e)),
                     },
                     None => None,
                 };
                 let result = match replaced {
-                    Some(Ok(())) => Ok(Outcome::Replaced { photo, stamp }),
-                    Some(Err(e)) => Err(e),
+                    Some(done) => done,
                     None => {
                         let into = match &album_id {
                             Some(id) => Ok(id.clone()),
@@ -1158,7 +1225,20 @@ fn render(export: PreparedExport, dir: &Path, photo: PhotoId) -> Result<PathBuf,
 
 /// Start a run that sends `photos` and deletes the copies of `remove`, after looking in Photos for the copies of
 /// `check` (`None`: every copy).
-fn start(s: &mut Session, photos: Vec<PhotoId>, remove: Vec<PhotoId>, check: Option<&[PhotoId]>, automatic: bool) -> Result<(), String> {
+///
+/// `tidy`: photos in Recently Deleted whose copies go too. A run of the whole library that the user starts takes all of
+/// them, also those declined before.
+fn start(
+    s: &mut Session,
+    photos: Vec<PhotoId>,
+    remove: Vec<PhotoId>,
+    mut tidy: Vec<PhotoId>,
+    check: Option<&[PhotoId]>,
+    automatic: bool,
+) -> Result<(), String> {
+    if !automatic && check.is_none() {
+        tidy = trashed(s).filter(|(id, _)| !remove.contains(id)).map(|(id, _)| id).collect();
+    }
     let lib = s.photos_library.clone().ok_or_else(|| unavailable().to_string())?;
     // (a run that couldn't record its copies is not started)
     s.photos_sync.save();
@@ -1173,10 +1253,12 @@ fn start(s: &mut Session, photos: Vec<PhotoId>, remove: Vec<PhotoId>, check: Opt
         let id = st.record.album.as_ref().filter(|a| a.title == title).map(|a| a.id.clone()).unwrap_or_default();
         AlbumRecord { id, title }
     });
-    let removals: Vec<(PhotoId, String)> = remove.iter().filter_map(|id| st.record.copies.get(&id.0).map(|c| (*id, c.asset.clone()))).collect();
+    let removals: Vec<(PhotoId, String)> =
+        remove.iter().chain(&tidy).filter_map(|id| st.record.copies.get(&id.0).map(|c| (*id, c.asset.clone()))).collect();
     let copies =
         st.record.copies.iter().map(|(id, c)| (PhotoId(*id), c.asset.clone())).filter(|(id, _)| check.is_none_or(|ids| ids.contains(id))).collect();
-    let plan = Plan { ask: !automatic, album, copies, claims };
+    let known_album = st.record.album.as_ref().map(|a| a.id.clone());
+    let plan = Plan { ask: !automatic, album, copies, named: check.is_some(), automatic, known_album, claims };
     let removing = removals.iter().map(|(id, _)| *id).collect();
     let cancel = Arc::new(AtomicBool::new(false));
     let (work_tx, work_rx) = mpsc::channel();
@@ -1210,6 +1292,7 @@ fn start(s: &mut Session, photos: Vec<PhotoId>, remove: Vec<PhotoId>, check: Opt
         out,
         flying: HashSet::new(),
         removing,
+        tidy: tidy.into_iter().collect(),
         originals: None,
         ready: false,
         missing: HashSet::new(),
@@ -1301,6 +1384,20 @@ fn take(s: &mut Session, job: &mut Job, outcome: Outcome) {
                 }
             }
         }
+        Outcome::Deleted(photos) => {
+            for photo in photos {
+                // (one already with the worker finds out by itself; the rest of the queue is no longer wanted)
+                if !job.flying.contains(&photo) {
+                    st.taken_out(photo, s.catalog.photo(photo).is_some_and(|p| !p.deleted));
+                }
+            }
+        }
+        Outcome::Gone(photo) => {
+            job.out = job.out.saturating_sub(1);
+            job.flying.remove(&photo);
+            job.summary.done += 1;
+            st.taken_out(photo, s.catalog.photo(photo).is_some_and(|p| !p.deleted));
+        }
         Outcome::Ready => job.ready = true,
         Outcome::Album(album) => {
             st.record.album = Some(album);
@@ -1339,22 +1436,31 @@ fn take(s: &mut Session, job: &mut Job, outcome: Outcome) {
             job.summary.done += photos.len() as u64;
             job.summary.removed += photos.len() as u64;
             for photo in photos {
-                st.record.copies.remove(&photo.0);
-                st.record.kept.remove(&photo.0);
-                st.record.left_out.insert(photo.0);
-                st.failures.remove(&photo);
+                if job.tidy.contains(&photo) {
+                    // (restored from Recently Deleted, it is part of the sync again, whatever the rule says then)
+                    st.record.kept.insert(photo.0);
+                    st.taken_out(photo, false);
+                } else {
+                    st.taken_out(photo, true);
+                }
             }
-            st.unsaved = true;
-            st.touched();
         }
         Outcome::NotRemoved { photos, error } => {
             job.out = job.out.saturating_sub(photos.len());
             job.summary.done += photos.len() as u64;
-            job.summary.failed += photos.len() as u64;
-            job.summary.first_error.get_or_insert(error);
-            // (the copy stays, so the photo stays part of the sync)
             for photo in photos {
-                st.record.left_out.remove(&photo.0);
+                // (the copy stays, so the photo stays part of the sync)
+                if job.tidy.contains(&photo) {
+                    st.record.declined.insert(photo.0);
+                    if job.summary.automatic {
+                        log::info!("Apple Photos sync: the copy of deleted photo {} stays: {error}", photo.0);
+                        continue;
+                    }
+                } else {
+                    st.record.left_out.remove(&photo.0);
+                }
+                job.summary.failed += 1;
+                job.summary.first_error.get_or_insert_with(|| error.clone());
             }
             st.unsaved = true;
             st.touched();
@@ -1452,6 +1558,77 @@ fn step(s: &mut Session) -> bool {
     s.photos_sync.job.is_some()
 }
 
+/// Whether the record is about this Photos library: one of the copies (`there`) or the album it names is in it.
+fn same_library(lib: &dyn Library, there: &[bool], album: Option<&str>) -> bool {
+    there.contains(&true) || album.is_some_and(|id| lib.has_album(id).unwrap_or(false))
+}
+
+/// The photos in Recently Deleted that have a copy, and when each was deleted.
+fn trashed(s: &Session) -> impl Iterator<Item = (PhotoId, Option<String>)> + '_ {
+    let photos = s.photos_sync.record.copies.keys().filter_map(|id| s.catalog.photo(PhotoId(*id)));
+    photos.filter(|p| p.deleted).map(|p| (p.id, p.deleted_at.clone()))
+}
+
+/// The photos in Recently Deleted whose copies an automatic run deletes now; and whether some are left for later, while
+/// photos are still being deleted ([`TIDY_SECS`]).
+fn to_tidy(s: &mut Session) -> (Vec<PhotoId>, bool) {
+    let (catalog, st) = (&s.catalog, &mut s.photos_sync);
+    let before = st.record.declined.len();
+    // (a photo that was restored is asked about again when it is deleted again)
+    st.record.declined.retain(|id| catalog.photo(PhotoId(*id)).is_some_and(|p| p.deleted));
+    st.unsaved |= st.record.declined.len() != before;
+    let now = (s.clock)();
+    let all: Vec<(PhotoId, Option<String>)> = trashed(s).filter(|(id, _)| !s.photos_sync.record.declined.contains(&id.0)).collect();
+    let recent = |at: &String| seconds_since(&now, at).is_some_and(|age| (0..TIDY_SECS).contains(&age));
+    if all.iter().any(|(_, at)| at.as_ref().is_some_and(recent)) {
+        return (Vec::new(), true);
+    }
+    (all.into_iter().map(|(id, _)| id).collect(), false)
+}
+
+/// Every [`LOOK_EVERY`], with automatic syncs on, ask Photos (off this thread, without a question to the user) which
+/// copies are still there, and take out the photos whose copy the user deleted.
+fn look(s: &mut Session) {
+    let st = &mut s.photos_sync;
+    if let Some(rx) = &st.looking {
+        let gone = match rx.try_recv() {
+            Ok(gone) => gone,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        st.looking = None;
+        for (id, asset) in gone {
+            // (a run since then may have made it again)
+            if st.record.copies.get(&id.0).is_some_and(|c| c.asset == asset) {
+                st.taken_out(id, s.catalog.photo(id).is_some_and(|p| !p.deleted));
+            }
+        }
+        st.save();
+        return;
+    }
+    let now = Instant::now();
+    if !st.settings.automatic || st.halted || st.broken.is_some() || st.record.copies.is_empty() || st.look_next.is_some_and(|at| now < at) {
+        return;
+    }
+    st.look_next = Some(now + LOOK_EVERY);
+    let Some(lib) = s.photos_library.clone() else { return };
+    let (ids, assets): (Vec<PhotoId>, Vec<String>) = st.record.copies.iter().map(|(id, c)| (PhotoId(*id), c.asset.clone())).unzip();
+    let album = st.record.album.as_ref().map(|a| a.id.clone());
+    let (tx, rx) = mpsc::channel();
+    let work = move || {
+        if !matches!(lib.access(false), Ok(Access::Allowed)) {
+            return;
+        }
+        let Ok(there) = lib.present(&assets) else { return };
+        if there.contains(&false) && same_library(lib.as_ref(), &there, album.as_deref()) {
+            let _ = tx.send(ids.into_iter().zip(assets).zip(there).filter(|(_, there)| !there).map(|(copy, _)| copy).collect());
+        }
+    };
+    if std::thread::Builder::new().name("apple-photos-look".into()).spawn(work).is_ok() {
+        st.looking = Some(rx);
+    }
+}
+
 /// What was asked for while a run went on: do it now.
 fn follow_up(s: &mut Session) {
     let st = &mut s.photos_sync;
@@ -1476,7 +1653,7 @@ fn follow_up(s: &mut Session) {
     if photos.is_empty() && remove.is_empty() && !any_copy(&s.photos_sync, only) {
         return;
     }
-    if let Err(e) = start(s, photos, remove, only, false) {
+    if let Err(e) = start(s, photos, remove, Vec::new(), only, false) {
         log::warn!("{e}");
         s.photos_sync.report(e);
     }
@@ -1501,13 +1678,17 @@ fn automatic(s: &mut Session) {
         return;
     }
     let (waiting, offline) = due_and_offline(s, None, false);
-    if waiting.is_empty() {
+    let (tidy, later) = to_tidy(s);
+    if waiting.is_empty() && tidy.is_empty() {
+        if later {
+            return;
+        }
         // (a drive coming back changes neither revision, and is only noticed by looking)
         s.photos_sync.auto_idle = (!offline).then_some(key);
         return;
     }
     let photos = due(s, None, true);
-    if photos.is_empty() {
+    if photos.is_empty() && tidy.is_empty() {
         return;
     }
     if s.photos_sync.allowed != Some(true) {
@@ -1517,7 +1698,7 @@ fn automatic(s: &mut Session) {
             return;
         }
     }
-    if let Err(e) = start(s, photos, Vec::new(), None, true) {
+    if let Err(e) = start(s, photos, Vec::new(), tidy, None, true) {
         log::warn!("{e}");
     }
 }
@@ -1548,6 +1729,7 @@ pub(crate) fn pump(s: &mut Session, p: &Value) -> crate::Result<Value> {
     let active = step(s);
     if !active {
         retry(s);
+        look(s);
         automatic(s);
     }
     let st = &s.photos_sync;
@@ -1634,7 +1816,7 @@ fn send(s: &mut Session, cmd: &str, photos: Vec<PhotoId>, only: Option<&[PhotoId
     if queued == 0 && !check {
         return Ok(answer(s, 0, false));
     }
-    start(s, photos, Vec::new(), only, false).map_err(|e| crate::cmd::bad(cmd, e))?;
+    start(s, photos, Vec::new(), Vec::new(), only, false).map_err(|e| crate::cmd::bad(cmd, e))?;
     Ok(answer(s, queued, wait_for_it))
 }
 
@@ -1715,7 +1897,7 @@ pub(crate) fn remove(s: &mut Session, p: &Value) -> crate::Result<Value> {
         if s.photos_sync.job.is_some() {
             s.photos_sync.remove_next.extend(queued);
         } else {
-            start(s, Vec::new(), queued, Some(&[]), false).map_err(|e| crate::cmd::bad(C, e))?;
+            start(s, Vec::new(), queued, Vec::new(), Some(&[]), false).map_err(|e| crate::cmd::bad(C, e))?;
         }
     }
     let answered = answer(s, count, wait_for_it && count > 0);
@@ -1795,5 +1977,6 @@ pub(crate) fn settings(s: &mut Session, p: &Value) -> crate::Result<Value> {
 #[cfg(test)]
 pub(crate) fn look_now(s: &mut Session) {
     s.photos_sync.auto_next = None;
+    s.photos_sync.look_next = None;
     s.photos_sync.retry_next = None;
 }

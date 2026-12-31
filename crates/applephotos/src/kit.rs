@@ -27,7 +27,7 @@ use objc2_foundation::{
 use objc2_photos::{
     PHAccessLevel, PHAdjustmentData, PHAsset, PHAssetChangeRequest, PHAssetCollection, PHAssetCollectionChangeRequest, PHAssetCollectionSubtype,
     PHAssetCollectionType, PHAssetCreationRequest, PHAssetResourceType, PHAuthorizationStatus, PHContentEditingInput,
-    PHContentEditingInputRequestOptions, PHContentEditingOutput, PHObjectPlaceholder, PHPhotoLibrary,
+    PHContentEditingInputRequestOptions, PHContentEditingOutput, PHFetchOptions, PHObjectPlaceholder, PHPhotoLibrary,
 };
 use objc2_uniform_type_identifiers::UTTypeHEIC;
 
@@ -172,9 +172,12 @@ fn assets(ids: &[String]) -> Vec<Retained<PHAsset>> {
     if ids.is_empty() {
         return Vec::new();
     }
-    // SAFETY: a fetch by ids with default options; the result is an immutable list read here.
+    // SAFETY: a fetch by ids; its options, made here, also find pictures the user has hidden (by default they are left
+    // out, and would read as deleted). The result is an immutable list read here.
     unsafe {
-        let found = PHAsset::fetchAssetsWithLocalIdentifiers_options(&id_list(ids), None);
+        let options = PHFetchOptions::new();
+        options.setIncludeHiddenAssets(true);
+        let found = PHAsset::fetchAssetsWithLocalIdentifiers_options(&id_list(ids), Some(&options));
         (0..found.count()).map(|i| found.objectAtIndex(i)).collect()
     }
 }
@@ -193,6 +196,11 @@ pub(crate) fn present(ids: &[String]) -> Result<Vec<bool>, Error> {
 fn album_with_id(id: &str) -> Option<Retained<PHAssetCollection>> {
     // SAFETY: a fetch by id with default options.
     unsafe { PHAssetCollection::fetchAssetCollectionsWithLocalIdentifiers_options(&id_list(&[id.to_string()]), None).firstObject() }
+}
+
+pub(crate) fn has_album(id: &str) -> Result<bool, Error> {
+    allowed()?;
+    Ok(album_with_id(id).is_some())
 }
 
 fn album_named(title: &str) -> Option<String> {

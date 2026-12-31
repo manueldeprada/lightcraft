@@ -11,6 +11,8 @@
   sends what is left over when LightCraft starts.
 - A cloud on the thumbnail says where a photo stands: filled when its copy is up to date, an outline with an arrow
   when a copy is still to be sent, an outline with an exclamation mark when the last try failed.
+- Deletions go both ways. Deleting a photo in LightCraft deletes its copy, after macOS asks you once for photos deleted
+  together. A copy you delete in Photos is not added again, unless you choose Keep a Copy.
 - **Remove the Copy from Apple Photos** deletes a copy, which macOS asks you to confirm, and keeps the photo out of
   the sync. Details: [docs/apple-photos-sync.md](apple-photos-sync.md).
 

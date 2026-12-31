@@ -11,7 +11,9 @@ use lightcraft_catalog::PhotoId;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::photos_sync::{ADDING_DIR, Access, LEAVE_SECS, Library, PhotosError, RECORD_FILE, Replacement, SETTLE_SECS, Status, look_now, status};
+use crate::photos_sync::{
+    ADDING_DIR, Access, LEAVE_SECS, Library, PhotosError, RECORD_FILE, Replacement, SETTLE_SECS, Status, TIDY_SECS, look_now, status,
+};
 
 #[derive(Default)]
 struct Photos {
@@ -22,6 +24,8 @@ struct Photos {
     broken: bool,
     /// "Don't Allow" is the answer to a deletion.
     refuse_deletion: bool,
+    /// How many times pictures were to be deleted: macOS asks each time.
+    deletions: usize,
     /// No picture can be added.
     full: bool,
     /// Each picture's content, by id.
@@ -76,6 +80,9 @@ impl Library for Fake {
             Ok(ids.iter().map(|id| p.pictures.contains_key(id)).collect())
         })
     }
+    fn has_album(&self, id: &str) -> Result<bool, PhotosError> {
+        self.look(|p| Ok(p.albums.iter().any(|a| a.0 == id)))
+    }
     fn album(&self, known: Option<&str>, title: &str) -> Result<String, PhotosError> {
         self.look(|p| {
             if let Some(a) = p.albums.iter().find(|a| Some(a.0.as_str()) == known || a.1 == title) {
@@ -126,6 +133,7 @@ impl Library for Fake {
     }
     fn delete(&self, ids: &[String]) -> Result<(), PhotosError> {
         self.look(|p| {
+            p.deletions += 1;
             if p.refuse_deletion {
                 return Err(PhotosError::Refused);
             }
@@ -199,6 +207,16 @@ impl Fixture {
     }
     fn pictures(&self) -> usize {
         self.photos.look(|p| p.pictures.len())
+    }
+    /// Pump, looking at once each time, until `done`.
+    fn pump_until(&mut self, done: impl Fn(&mut Self) -> bool) {
+        let started = Instant::now();
+        while !done(self) {
+            assert!(started.elapsed() < Duration::from_secs(60), "waited too long");
+            look_now(&mut self.s);
+            self.run("applePhotos.pump", json!({}));
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
     /// Pump until no run goes on; the last pump's answer.
     fn settle(&mut self) -> Value {
@@ -292,31 +310,90 @@ fn a_run_without_access_stops_and_says_why() {
     assert_eq!((f.status(a), f.pictures()), (Status::Waiting, 0));
 }
 
-/// A copy deleted in Photos is made again by the next sync, as a new picture, though nothing else is due and the
-/// photo was not edited. While Photos can't take it, the photo keeps its record and says it failed.
+/// A copy deleted in Photos takes its photo out of the sync, without a run and also in one, and an edit doesn't bring it
+/// back; choosing the photo again does.
 #[test]
-fn a_copy_deleted_in_photos_is_made_again() {
+fn a_copy_deleted_in_photos_stays_deleted() {
     let mut f = fixture("gone", true);
     let (a, b) = f.two();
-    f.run("applePhotos.keep", json!({"ids": [a.0, b.0], "wait": true}));
-    let first = f.photos.look(|p| {
-        let id = p.pictures.keys().next().unwrap().clone();
-        p.pictures.remove(&id);
-        p.full = true;
-        id
-    });
+    f.run("applePhotos.keep", json!({"ids": [a.0], "wait": true}));
+    let first = f.photos.look(|p| p.pictures.keys().next().unwrap().clone());
+    f.run("applePhotos.keep", json!({"ids": [b.0], "wait": true}));
+    f.photos.look(|p| p.pictures.remove(&first));
+    f.pump_until(|f| f.status(a) == Status::None);
+    f.edit(a, 1.0);
     let r = f.run("applePhotos.sync", json!({"wait": true}));
-    assert_eq!((r["last"]["added"].as_u64(), r["last"]["failed"].as_u64()), (Some(0), Some(1)), "{r}");
-    assert_eq!(f.run("applePhotos.status", json!({}))["copies"], 2, "the record is kept until the copy is made again");
+    assert_eq!((r["last"]["added"].as_u64(), f.status(a), f.pictures()), (Some(0), Status::None, 1), "{r}");
+    assert_eq!(f.status(b), Status::Current);
 
-    f.photos.look(|p| p.full = false);
-    let r = f.run("applePhotos.sync", json!({"wait": true}));
-    assert_eq!((r["last"]["added"].as_u64(), r["last"]["updated"].as_u64()), (Some(1), Some(0)), "{r}");
-    assert_eq!((f.status(a), f.status(b)), (Status::Current, Status::Current));
-    f.photos.look(|p| assert!(p.pictures.len() == 2 && !p.pictures.contains_key(&first)));
-    // with every copy in place, a sync adds nothing
-    let r = f.run("applePhotos.sync", json!({"wait": true}));
-    assert_eq!((r["last"]["added"].as_u64(), f.pictures()), (Some(0), 2), "{r}");
+    // the last copy: the album says that this is still the same Photos library
+    f.photos.look(|p| p.pictures.clear());
+    f.run("applePhotos.sync", json!({"wait": true}));
+    assert_eq!((f.status(b), f.pictures()), (Status::None, 0));
+
+    f.run("applePhotos.keep", json!({"ids": [a.0], "wait": true}));
+    assert_eq!((f.status(a), f.pictures()), (Status::Current, 1));
+}
+
+/// In a Photos library with none of the copies and no album (another Mac), nothing counts as deleted by the user: an
+/// automatic run stops, and a sync the user starts makes the copies again.
+#[test]
+fn another_photos_library_takes_nothing_out() {
+    let mut f = fixture("other", true);
+    let (a, b) = f.two();
+    f.run("applePhotos.keep", json!({"ids": [a.0, b.0], "wait": true}));
+    f.photos.look(|p| {
+        p.pictures.clear();
+        p.albums.clear();
+    });
+    f.edit(a, 1.0);
+    f.later(SETTLE_SECS + 1);
+    f.pump_until(|f| f.run("applePhotos.status", json!({}))["last"]["stopped"].is_string());
+    assert_eq!((f.status(a), f.status(b), f.pictures()), (Status::Outdated, Status::Current, 0));
+    f.run("applePhotos.sync", json!({"wait": true}));
+    assert_eq!((f.status(a), f.status(b), f.pictures()), (Status::Current, Status::Current, 2));
+}
+
+/// Moving photos to Recently Deleted deletes their copies in one go, once no more are being deleted; a restored photo
+/// gets a copy again.
+#[test]
+fn a_deleted_photo_takes_its_copy_along_and_brings_it_back() {
+    let mut f = fixture("tidy", true);
+    let (a, b) = f.two();
+    f.run("applePhotos.keep", json!({"ids": [a.0, b.0], "wait": true}));
+    f.run("photo.delete", json!({"ids": [a.0]}));
+    f.later(TIDY_SECS - 1);
+    f.run("photo.delete", json!({"ids": [b.0]}));
+    f.later(TIDY_SECS - 1);
+    f.pump_on(None);
+    assert_eq!((f.status(a), f.pictures()), (Status::Current, 2), "still deleting: the copies wait, and say so");
+    f.later(2);
+    f.pump_until(|f| f.pictures() == 0);
+    f.settle();
+    assert_eq!((f.status(a), f.photos.look(|p| p.deletions)), (Status::None, 1), "one question");
+    f.run("photo.restore", json!({"ids": [a.0]}));
+    f.pump_until(|f| f.pictures() == 1);
+    f.settle();
+    assert_eq!(f.status(a), Status::Current);
+}
+
+/// "Don't Allow" keeps a deleted photo's copy, and only a sync the user starts asks again.
+#[test]
+fn a_declined_deletion_is_not_asked_about_again() {
+    let mut f = fixture("declined", true);
+    let (a, _) = f.two();
+    f.run("applePhotos.keep", json!({"ids": [a.0], "wait": true}));
+    f.photos.look(|p| p.refuse_deletion = true);
+    f.run("photo.delete", json!({"ids": [a.0]}));
+    f.later(TIDY_SECS + 1);
+    f.pump_until(|f| f.photos.look(|p| p.deletions) == 1);
+    let v = f.settle();
+    assert_eq!(v["last"]["failed"], 0, "not a failure to report: {v}");
+    f.pump_on(None);
+    assert_eq!((f.photos.look(|p| p.deletions), f.pictures(), f.status(a)), (1, 1, Status::Current));
+    f.photos.look(|p| p.refuse_deletion = false);
+    f.run("applePhotos.sync", json!({"wait": true}));
+    assert_eq!((f.pictures(), f.status(a)), (0, Status::None));
 }
 
 /// The copies are remembered beside the library: after reopening it, a synced photo is still up to date and is not

@@ -40,10 +40,26 @@ build doesn't include it.
   quality or size, which sends every copy again.
 
 Choosing a rule such as **Edited** therefore sends every photo it picks within seconds, when a sync has been allowed
-before. An automatic run is silent when it goes well. It never asks for the Photos library and never deletes a copy. A
+before. An automatic run is silent when it goes well. It never asks for the Photos library. The one
+thing it asks about is the copies of photos you deleted (see [When you delete a photo](#when-you-delete-a-photo)). A
 photo that failed is not tried again until it changes or LightCraft starts again; a run stopped with ✕ is not started again for the photos it
 had left; after a run that could not go on, automatic syncs wait for one you start. Quitting does not ask about an
 automatic run.
+
+### When you delete a photo
+
+- **In LightCraft.** Moving a photo to Recently Deleted deletes its copy too, half a minute after the last photo you
+  delete. macOS asks to confirm each time an app deletes pictures, so photos deleted together are one question. If you
+  answer Don't Allow, the copy stays and only Sync with Apple Photos Now asks again. A photo you restore gets a copy again.
+  Until its copy is gone, a photo in Recently Deleted keeps its cloud.
+- **In Photos**, on this Mac or through iCloud on another device. LightCraft looks every half minute. The photo stays in
+  your library and leaves the sync, as with Remove the Copy: neither the rule nor an edit adds it again. Keep a Copy does.
+
+Both need Sync automatically; without it they happen at the next Sync with Apple Photos Now.
+
+When Photos has none of the copies and not their album either, it is another Photos library, such as after moving the
+library to another Mac. Then nothing counts as deleted: automatic syncs stop, and Sync with Apple Photos Now adds the
+copies again.
 
 ### The copy
 
@@ -66,12 +82,6 @@ was rendered from, when it was sent), the photos chosen by hand and the photos t
 catalog: the ids mean nothing on another Mac. A library copied to a second Mac brings the record with it, so its
 photos read as up to date there although that Mac's Photos has no such pictures: after moving a library, run Sync with
 Apple Photos Now on the whole library.
-
-LightCraft decides what is in Photos. A run first asks Photos which copies are still there, and makes again the ones
-deleted in Photos. Sync with Apple Photos Now does that even when no photo has changed; an automatic run starts only
-when something is to be sent. To stop that, remove the
-photo from the sync in LightCraft.
-A photo moved to Recently Deleted in LightCraft keeps its copy in Photos; it is neither replaced nor deleted.
 
 Videos, photos only browsed in a folder and photos in Recently Deleted have no copy. A photo whose original is
 offline waits, without an error, until its drive is back. A photo that could not be sent is tried again by Sync with
@@ -153,7 +163,10 @@ On a Mac whose Photos library may take a few test pictures:
    a filled cloud, and the album LightCraft in Photos holds both pictures.
 3. Edit one of them. Expected: its cloud becomes an outline with an arrow. Choose File → Sync with Apple Photos Now.
    Expected: "Apple Photos: 1 photo updated"; in Photos the same picture shows the edit and is marked as edited.
-4. Delete the other picture in Photos, then sync again. Expected: it is added again.
+4. Delete the other picture in Photos. Expected: within half a minute its thumbnail wears no cloud, and a sync does not
+   add it again. Choose Keep a Copy for it: it is added. Then hide a picture in Photos: its thumbnail keeps the cloud.
+   Delete a photo with a copy in LightCraft: half a minute later macOS asks once; after Delete, the picture is in Photos'
+   Recently Deleted. Restore the photo: it is added again.
 5. Choose Remove the Copy from Apple Photos for one photo. Expected: macOS asks to confirm the deletion; after it, the
    picture is in Photos' Recently Deleted and the thumbnail wears no cloud. Then remove the other photo's copy and
    answer Don't Allow. Expected: nothing changes and a toast says so.
@@ -173,4 +186,4 @@ On a Mac whose Photos library may take a few test pictures:
 - Changing the album in Settings does not move the copies already made.
 - Quitting the app during a run stops it at the photo in progress; the next sync goes on from there. A picture that
   Photos was adding at that moment is marked (see **Never twice** above) instead of being added again.
-- Replacing a copy has not been checked for a question from macOS. Deleting one asks, and only you start that.
+- Replacing a copy has not been checked for a question from macOS. Deleting one asks.

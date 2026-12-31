@@ -31,6 +31,9 @@ impl Library for Photos {
     fn present(&self, ids: &[String]) -> Result<Vec<bool>, PhotosError> {
         Ok(vec![true; ids.len()])
     }
+    fn has_album(&self, _: &str) -> Result<bool, PhotosError> {
+        Ok(true)
+    }
     fn album(&self, _: Option<&str>, _: &str) -> Result<String, PhotosError> {
         Ok("album".into())
     }

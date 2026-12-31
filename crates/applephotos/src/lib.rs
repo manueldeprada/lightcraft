@@ -131,6 +131,19 @@ pub fn present(ids: &[String]) -> Result<Vec<bool>, Error> {
     }
 }
 
+/// Whether the album with this id is in the library.
+pub fn has_album(id: &str) -> Result<bool, Error> {
+    #[cfg(target_os = "macos")]
+    {
+        kit::has_album(id)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = id;
+        Err(Error::Unsupported)
+    }
+}
+
 /// The id of the album to add to: the album with id `known` when it still exists, else the first of
 /// the user's albums named `title`, else a new one of that name.
 pub fn album(known: Option<&str>, title: &str) -> Result<String, Error> {
