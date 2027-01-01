@@ -134,9 +134,9 @@ fn file_of(s: &Session, id: PhotoId) -> Option<&str> {
 }
 
 /// Why a JPEG whose raw was to be kept stays.
-const RAW_GONE: &str = "its raw cannot be opened or has changed, or the JPEG has edits, so the JPEG was kept";
+const RAW_GONE: &str = "its original cannot be opened or has changed, or it has edits, so it was kept";
 /// Why one stays whose raw the reading ahead did not come to.
-const RAW_NOT_CHECKED: &str = "its raw was not checked before the time ran out, so the JPEG was kept";
+const RAW_NOT_CHECKED: &str = "its original was not checked before the time ran out, so it was kept";
 
 /// The selection for one Move Files to Trash, before the folders are surveyed.
 pub struct TrashPlan {
@@ -476,7 +476,7 @@ impl TrashPlan {
     }
 
     /// The photos named are JPEGs going while their raws stay, `reviewed` being the pairs asked about: one whose raw is
-    /// not that raw, unchanged, when its file is about to go is left, and the step is Delete JPEGs, Keep Raws, which is not
+    /// not that raw, unchanged, when its file is about to go is left, and the step is Delete JPEGs and HEIFs, Keep Originals, which is not
     /// redone without those raws either.
     pub fn keeping_raws(mut self, reviewed: Vec<KeptRaw>) -> TrashPlan {
         self.keep_raws = Some(reviewed);

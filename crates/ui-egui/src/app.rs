@@ -579,7 +579,29 @@ impl LightcraftApp {
         }
     }
 
-    /// What Delete JPEGs, Keep Raws did: the photos go without a question, so it is said, and also when it found nothing.
+    /// What Pair Selected Photos did: how many pairs there are now, and that there is none when the photos did not say
+    /// which belongs to which.
+    fn toast_hand_pairs(&mut self, id: &str, r: &Result<Value, CommandError>) {
+        let Ok(v) = r else { return };
+        // (a preview made none yet)
+        if id != "stack.pair" || v.get("stacks").is_none() || v["preview"] == true {
+            return;
+        }
+        let (n, left) = (v["stacks"].as_u64().unwrap_or(0) as usize, v["left"].as_u64().unwrap_or(0) as usize);
+        let text = if n == 0 && left == 0 && v.get("already").is_some() {
+            i18n::tr("These photos are paired already").to_owned()
+        } else if n == 0 {
+            i18n::tr("No pair made: select a JPEG or HEIF and the photo it was made from, or several photos whose names match").to_owned()
+        } else if left == 0 {
+            i18n::tr_format!("{} pair{} made, each shown as one photo", n, i18n::plural_s(n))
+        } else {
+            i18n::tr_format!("{n} pair{} made, {left} photo{} left as they were", i18n::plural_s(n), i18n::plural_s(left), n = n, left = left)
+        };
+        self.ui.toast = Some((text, self.tick_now() + TOAST_SECONDS, None));
+    }
+
+    /// What Delete JPEGs and HEIFs, Keep Originals did: the photos go without a question, so it is said, and also when it
+    /// found nothing.
     fn toast_pair_jpegs(&mut self, id: &str, r: &Result<Value, CommandError>) {
         let Ok(v) = r else { return };
         if id != "photo.deletePairJpegs" {
@@ -588,13 +610,14 @@ impl LightcraftApp {
         let n = v["changed"].as_u64().unwrap_or(0);
         let kept = v["kept"].as_u64().unwrap_or(0);
         let mut text = if n == 0 {
-            i18n::tr("No JPEG deleted: a pair is a raw and one JPEG of the same name in the same folder").to_owned()
+            i18n::tr("Nothing deleted: a pair is a raw and the one JPEG or HEIF of the same name in the same folder, or two photos paired by hand")
+                .to_owned()
         } else {
-            i18n::tr_format!("{} JPEG{} moved to Recently Deleted, the raws stay", n, i18n::plural_s(n as usize))
+            i18n::tr_format!("{} JPEG or HEIF file{} moved to Recently Deleted, the originals stay", n, i18n::plural_s(n as usize))
         };
         if kept > 0 {
             text = i18n::tr_format!(
-                "{n} JPEG{} deleted, {kept} kept: they have edits, or their raws may be missing, changed, or show only the embedded preview",
+                "{n} JPEG or HEIF file{} deleted, {kept} kept: they have edits, or their originals may be missing, changed, or show only the embedded preview",
                 i18n::plural_s(n as usize),
                 n = n,
                 kept = kept
@@ -603,7 +626,7 @@ impl LightcraftApp {
         let not_checked = v["notChecked"].as_u64().unwrap_or(0);
         if not_checked > 0 {
             let more = i18n::tr_format!(
-                "{} raw{} not checked in time, so the JPEGs stay: choose Delete JPEGs, Keep Raws again",
+                "{} original{} not checked in time, so the JPEGs and HEIFs stay: choose Delete JPEGs and HEIFs, Keep Originals again",
                 not_checked,
                 i18n::plural_s(not_checked as usize)
             );
@@ -964,6 +987,7 @@ impl LightcraftApp {
         }
         self.toast_unmoved(id, r);
         self.toast_pair_jpegs(id, r);
+        self.toast_hand_pairs(id, r);
         self.toast_relinked_preview_only(id, r);
         self.toast_kept_notices(r.as_ref().ok());
         // a conversion that went on without a measurement: the scan could not be measured (rule: no partial result as success)

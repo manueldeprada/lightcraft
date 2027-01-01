@@ -15,3 +15,6 @@
 {"seq":18,"crc":452908910,"op":{"op":"setFolderRecord","folder":"/pictures/2019/new","record":{"made":"/pictures/2019/new"}}}
 {"seq":19,"crc":2673620598,"op":{"op":"addPhoto","photo":{"id":11,"source":{"type":"file","path":"/pictures/2019/trip/IMG_0010.JPG"},"file_name":"IMG_0010.JPG","format":"JPEG","width":4032,"height":3024,"imported":"2026-10-11T10:00:00","develop":{"process":41}}}}
 {"seq":20,"crc":2281900939,"op":{"op":"addStack","stack":{"id":42,"photos":[10,11],"collapsed":true,"pair":{"raw":10,"jpeg":11}}}}
+{"seq":21,"crc":1900395814,"op":{"op":"addPhoto","photo":{"id":12,"source":{"type":"file","path":"/pictures/2019/trip/shot1-scan.tif"},"file_name":"shot1-scan.tif","format":"TIFF","width":4032,"height":3024,"imported":"2026-10-11T10:00:00","develop":{"process":41}}}}
+{"seq":22,"crc":49588081,"op":{"op":"addPhoto","photo":{"id":13,"source":{"type":"file","path":"/pictures/2019/trip/shot1.heic"},"file_name":"shot1.heic","format":"HEIF","width":4032,"height":3024,"imported":"2026-10-11T10:00:00","develop":{"process":41}}}}
+{"seq":23,"crc":3922792149,"op":{"op":"addStack","stack":{"id":43,"photos":[12,13],"collapsed":true,"pair":{"raw":12,"jpeg":13,"by_hand":true}}}}

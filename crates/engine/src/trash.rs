@@ -565,7 +565,7 @@ impl TrashStep {
     /// whole: the catalog step goes ahead, and a photo whose file did not come back shows as
     /// missing.
     ///
-    /// `stands_in` is for Delete JPEGs, Keep Raws: each JPEG's raw. A redo then takes an original only if its raw
+    /// `stands_in` is for Delete JPEGs and HEIFs, Keep Originals: each JPEG's raw. A redo then takes an original only if its raw
     /// is unchanged as it goes, as the first deletion did.
     pub(crate) fn run(&self, bin: &dyn Bin, stands_in: Option<&Raws>, mut library_uses: impl FnMut(&Path) -> bool) -> Ran {
         let raw_gone = |from: &Path, aliases: &[PathBuf]| {
@@ -647,7 +647,7 @@ impl TrashStep {
                 let mut notes = Vec::new();
                 if kept > 0 {
                     let stay = if kept == 1 { "stays" } else { "stay" };
-                    notes.push(format!("{} {stay} where it was: its raw cannot be opened now", files(kept)));
+                    notes.push(format!("{} {stay} where it was: its original cannot be opened now", files(kept)));
                 }
                 if failed > 0 {
                     let (stay, it) = if failed == 1 { ("stays", "it was") } else { ("stay", "they were") };

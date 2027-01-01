@@ -998,7 +998,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "Delete Photo",
                 ["Photo"],
                 Some("Delete"),
-                "{ids?} — moves to Recently Deleted and records when (`deleted_at`; a photo already there keeps its date). Without ids, a selected RAW+JPEG pair in a collapsed stack goes whole",
+                "{ids?} — moves to Recently Deleted and records when (`deleted_at`; a photo already there keeps its date). Without ids, a selected RAW+JPEG pair in a collapsed stack goes whole, and so does a pair made by hand (stack.pair)",
                 has_selection,
                 |s, p| {
                     let before = s.visible_cloned();
@@ -1015,10 +1015,10 @@ pub fn specs() -> Vec<CommandSpec> {
             explicit_targets: true,
             ..cmd!(
                 "photo.deletePairJpegs",
-                "Delete JPEGs, Keep Raws",
+                "Delete JPEGs and HEIFs, Keep Originals",
                 ["Photo", "Stack"],
                 None,
-                "{ids?, reviewed?: [[jpegId, rawId]] (no other pair loses its JPEG)} — of each RAW+JPEG pair (see stack.rawJpegPairs; stacked or not) with a photo among the targets, moves the JPEG or HEIF to Recently Deleted and keeps the raw; every other photo is left alone, and so is a pair whose raw shows only its embedded preview, was not checked by this version yet, or has a file that is missing, is no longer the one in the library or does not decode, as its JPEG may be the better picture, and a pair whose JPEG has edits or saved versions of its own. Redo is refused when a raw can't stand in any more. One undo step; no file is touched → {changed, kept: pairs left whole for one of those reasons, notChecked?: pairs left whole because the time ran out before their raw was read (a session without the app's window reads for 60 s in all, and any session stops at a disk that gives nothing; run the command again to go on; Redo is refused then too)}. The raws are read before anything goes; in the app's window that is a background job (activity kind checkRaws, cancellable), and a control request is answered when it ends",
+                "{ids?, reviewed?: [[jpegId, rawId]] (no other pair loses its JPEG)} — of each RAW+JPEG pair (see stack.rawJpegPairs; stacked or not) and each pair made by hand (stack.pair) with a photo among the targets, moves the JPEG or HEIF to Recently Deleted and keeps the raw (of a pair made by hand: the other photo, of any kind, which has to open where a raw has to develop); every other photo is left alone, and so is a pair whose raw shows only its embedded preview, was not checked by this version yet, or has a file that is missing, is no longer the one in the library or does not decode, as its JPEG may be the better picture, and a pair whose JPEG has edits or saved versions of its own. Redo is refused when a raw can't stand in any more. One undo step; no file is touched → {changed, kept: pairs left whole for one of those reasons, notChecked?: pairs left whole because the time ran out before their raw was read (a session without the app's window reads for 60 s in all, and any session stops at a disk that gives nothing; run the command again to go on; Redo is refused then too)}. The raws are read before anything goes; in the app's window that is a background job (activity kind checkRaws, cancellable), and a control request is answered when it ends",
                 has_selection,
                 |s, p| {
                     let before = s.visible_cloned();

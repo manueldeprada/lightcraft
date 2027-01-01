@@ -709,7 +709,7 @@ fn pair_in(dir: &Path) -> (Session, PhotoId, PhotoId) {
     (s, raw, jpg)
 }
 
-/// Move `jpg`'s file to the Trash as the answer to Delete JPEGs, Keep Raws does, with `between` run once the files have
+/// Move `jpg`'s file to the Trash as the answer to Delete JPEGs and HEIFs, Keep Originals does, with `between` run once the files have
 /// been surveyed and before they move.
 fn trash_keeping_raws(s: &mut Session, jpg: PhotoId, between: impl FnOnce()) -> crate::Result<Value> {
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -740,7 +740,7 @@ fn a_raw_file_that_went_since_it_was_looked_at_keeps_its_jpeg() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A JPEG's file goes to the Trash for Delete JPEGs, Keep Raws only if the raw still opens when it would go, and the
+/// A JPEG's file goes to the Trash for Delete JPEGs and HEIFs, Keep Originals only if the raw still opens when it would go, and the
 /// same holds when that is redone.
 #[test]
 fn trashing_the_jpeg_of_a_pair_looks_at_the_raw_as_the_file_goes() {
@@ -749,7 +749,7 @@ fn trashing_the_jpeg_of_a_pair_looks_at_the_raw_as_the_file_goes() {
     let (raw_file, jpg_file) = (dir.join("DSC_0001.DNG"), dir.join("DSC_0001.JPG"));
     let said = trash_keeping_raws(&mut s, jpg, || std::fs::remove_file(&raw_file).unwrap()).unwrap_err().to_string();
     assert!(jpg_file.exists() && s.catalog.photo(jpg).is_some(), "{said}");
-    assert!(said.contains("raw"), "it says why: {said}");
+    assert!(said.contains("original"), "it says why: {said}");
 
     write_raw(&raw_file);
     let r = trash_keeping_raws(&mut s, jpg, || {}).unwrap();
@@ -765,7 +765,7 @@ fn trashing_the_jpeg_of_a_pair_looks_at_the_raw_as_the_file_goes() {
     redone.unwrap();
     std::fs::remove_file(&raw_file).unwrap();
     let said = files.expect("files to move").run().finish(&mut s).unwrap_or_default();
-    assert!(jpg_file.exists() && said.contains("raw"), "{said}");
+    assert!(jpg_file.exists() && said.contains("original"), "{said}");
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(jpg_file.exists() && s.catalog.photo(jpg).is_some());
     let _ = std::fs::remove_dir_all(&dir);
@@ -990,7 +990,7 @@ fn a_raw_that_does_not_decode_keeps_its_jpeg() {
         assert!(crate::check_raws(raws, &Default::default(), &|_, _, _| {}).is_empty());
         // (a disk without a Trash is reported as `noTrash`, which is what the Erase question is about)
         let said = trash_keeping_raws(&mut s, jpg, || {}).expect_err("no JPEG went, and none may be erased").to_string();
-        assert!(said.contains("raw"), "it says why: {said}");
+        assert!(said.contains("original"), "it says why: {said}");
         assert!(jpg_file.exists() && s.catalog.photo(jpg).is_some_and(|p| !p.deleted), "{folder}");
     }
     let _ = std::fs::remove_dir_all(&root);
@@ -1150,7 +1150,7 @@ fn a_jpeg_with_the_only_edits_is_on_top_of_its_pair() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Delete JPEGs, Keep Raws leaves a JPEG that holds edits or a saved version, whatever is on top and whether or not the
+/// Delete JPEGs and HEIFs, Keep Originals leaves a JPEG that holds edits or a saved version, whatever is on top and whether or not the
 /// raw is edited too, and counts it as kept. One edited while the question or the files' move is under way stays as well.
 #[test]
 fn a_jpeg_with_edits_of_its_own_is_kept() {
@@ -1272,5 +1272,85 @@ fn raws_that_were_not_checked_in_time_are_told_apart() {
     let gone = s.execute("edit.redo", &json!({})).unwrap_err().to_string();
     assert!(late.contains("not checked") && !gone.contains("not checked"), "{late} / {gone}");
     assert!(!s.catalog.photo(jpg).unwrap().deleted);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A small TIFF: a scan, which is no raw.
+fn write_tiff(path: &Path) {
+    let (w, h) = (32usize, 24usize);
+    let data: Vec<[u8; 4]> = (0..w * h).map(|i| [(i % w * 7) as u8, (i / w * 9) as u8, 40, 255]).collect();
+    let img = lightcraft_raster::Rgba8 { width: w, height: h, data };
+    let tiff =
+        lightcraft_codecs::encode_tiff(&lightcraft_codecs::EncodeImage::rgba8(&img), Default::default(), &lightcraft_codecs::EncodeMeta::default());
+    std::fs::write(path, tiff.unwrap()).unwrap();
+}
+
+/// A scan and the JPEG made from it under another name, imported: nothing pairs them.
+fn scan_and_jpeg(tag: &str) -> (Session, PathBuf, PhotoId, PhotoId) {
+    let dir = temp_dir(tag);
+    write_tiff(&dir.join("shot1-scan.tif"));
+    write_jpeg(&dir.join("shot1.jpg"), 1);
+    write_jpeg(&dir.join("shot10.jpg"), 2);
+    let mut s = Session::new().with_fs();
+    assert!(import(&mut s, &dir, json!({"pairRawJpeg": true})).get("paired").is_none());
+    let (scan, jpg) = (id_named(&s, &dir, "shot1-scan.tif"), id_named(&s, &dir, "shot1.jpg"));
+    (s, dir, scan, jpg)
+}
+
+/// Two photos somebody pairs are one photo from then on: shown as one, deleted as one, and left alone by the switch for
+/// the pairs the rule finds. One undo step takes the pair apart.
+#[test]
+fn photos_paired_by_hand_are_one_photo() {
+    let (mut s, dir, scan, jpg) = scan_and_jpeg("hand");
+    let shown = s.visible_cloned().len();
+    s.selection = crate::Selection { ids: vec![jpg, scan], active: Some(jpg) };
+    assert_eq!(s.execute("stack.pair", &json!({"preview": true})).unwrap()["stacks"], 1);
+    assert_eq!(s.catalog.stacks().count(), 0, "a preview pairs nothing");
+    assert_eq!(s.execute("stack.pair", &json!({})).unwrap(), json!({"stacks": 1, "photos": 2, "left": 0}));
+    assert_eq!(s.visible_cloned().len(), shown - 1);
+    assert_eq!(s.selection.ids, vec![scan], "the photo the grid shows");
+    s.execute("stack.keepRawJpegPairs", &json!({"on": false})).unwrap();
+    assert!(s.catalog.raw_jpeg_pair_stack(scan).is_some());
+    s.execute("photo.delete", &json!({})).unwrap();
+    assert!([scan, jpg].iter().all(|id| s.catalog.photo(*id).unwrap().deleted));
+    assert_eq!(s.catalog.photos().filter(|p| p.deleted).count(), 2);
+    s.execute("edit.undo", &json!({})).unwrap();
+    // every photo of the folder: the names say which two belong together
+    s.execute("stack.keepRawJpegPairs", &json!({"on": true})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.catalog.stacks().count(), 0);
+    let all: Vec<u64> = s.catalog.photos().map(|p| p.id.0).collect();
+    assert_eq!(s.execute("stack.pair", &json!({"ids": all})).unwrap(), json!({"stacks": 1, "photos": 2, "left": 1}));
+    assert_eq!(s.catalog.stack_of(jpg).map(|st| st.photos.clone()), Some(vec![scan, jpg]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Delete JPEGs and HEIFs, Keep Originals takes the JPEG of a pair made by hand while the picture it was made from, a
+/// TIFF here, is the file the library recorded and opens. It is read whole, as a raw is.
+#[test]
+fn the_jpeg_of_a_pair_made_by_hand_goes_while_its_original_opens() {
+    let (mut s, dir, scan, jpg) = scan_and_jpeg("hand-delete");
+    // (without a content hash, what tells a file that opens from one that does not is opening it)
+    let file = dir.join("shot1-scan.tif");
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let mut p = lightcraft_catalog::Photo::clone(s.catalog.photo(scan).unwrap());
+    p.content_hash = None;
+    p.header_probe_source = Some(Box::new(lightcraft_catalog::HeaderProbeSource {
+        path: file.to_string_lossy().to_string(),
+        modified: modified.duration_since(std::time::UNIX_EPOCH).unwrap(),
+    }));
+    s.catalog.apply(lightcraft_catalog::Op::RemovePhoto { id: scan }).unwrap();
+    s.catalog.apply(lightcraft_catalog::Op::AddPhoto { photo: Box::new(p) }).unwrap();
+    s.execute("stack.pair", &json!({"ids": [scan.0, jpg.0]})).unwrap();
+    let original = std::fs::read(&file).unwrap();
+    let write = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+    };
+    write(&vec![7; original.len()]);
+    assert_eq!(s.execute("photo.deletePairJpegs", &json!({"ids": [scan.0]})).unwrap(), json!({"changed": 0, "kept": 1}));
+    write(&original);
+    assert_eq!(s.execute("photo.deletePairJpegs", &json!({"ids": [scan.0]})).unwrap(), json!({"changed": 1, "kept": 0}));
+    assert!(s.catalog.photo(jpg).unwrap().deleted && !s.catalog.photo(scan).unwrap().deleted);
     let _ = std::fs::remove_dir_all(&dir);
 }

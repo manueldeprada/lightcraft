@@ -375,7 +375,7 @@ pub struct UndoEntry {
     /// are. Told by what made the step, never by its label, which a caller can choose (issue #6954). Only that photo:
     /// the masks Auto Sync carried to the other selected photos in the same step took the place of theirs.
     pub(crate) masks_in_place: Option<PhotoId>,
-    /// Delete JPEGs, Keep Raws: the raws the JPEGs were removed for, so Redo removes them for no other.
+    /// Delete JPEGs and HEIFs, Keep Originals: the raws the JPEGs were removed for, so Redo removes them for no other.
     pub(crate) kept_raws: Vec<KeptRaw>,
 }
 
@@ -4550,7 +4550,7 @@ impl Session {
             && (self.source != LibrarySource::Missing || cmd::missing::is_missing(&self.catalog, &self.media.availability, id))
     }
 
-    /// What Delete JPEGs, Keep Raws takes of `p`'s targets ([`Self::targets`]): the pairs whose JPEG goes, how many are
+    /// What Delete JPEGs and HEIFs, Keep Originals takes of `p`'s targets ([`Self::targets`]): the pairs whose JPEG goes, how many are
     /// left whole because the JPEG may be the better picture of the two, or the only one that opens or has edits, and how
     /// many because there was no time to check the raw. `reviewed`: the pairs (JPEG, raw) a question was about; no other
     /// goes.
@@ -4566,13 +4566,13 @@ impl Session {
         Ok((can, kept, not_checked))
     }
 
-    /// The pairs a question about Delete JPEGs, Keep Raws lists for `p`'s targets, by what the library knows: the files are
+    /// The pairs a question about Delete JPEGs and HEIFs, Keep Originals lists for `p`'s targets, by what the library knows: the files are
     /// read when the answer is given.
     pub fn pair_jpegs_to_ask_about(&self, p: &Value) -> Result<Vec<KeptRaw>> {
         Ok(self.kept_raw_candidates(&self.targets(p)?).0)
     }
 
-    /// Refuse to redo a Delete JPEGs, Keep Raws step (`op`, not applied yet) unless each JPEG it removes still has the raw
+    /// Refuse to redo a Delete JPEGs and HEIFs, Keep Originals step (`op`, not applied yet) unless each JPEG it removes still has the raw
     /// it was removed for (`reviewed`).
     fn refuse_redo_without_raws(&self, op: &Op, reviewed: &[KeptRaw]) -> Result<trash::Raws> {
         fn removed(op: &Op, out: &mut Vec<PhotoId>) {
@@ -4593,10 +4593,10 @@ impl Session {
             Ok(kept.into_iter().filter_map(|k| Some((file(k.jpeg)?.into(), k))).collect())
         } else if stand_in.len() + not_checked == ids.len() {
             // (every raw that was read is sound. Redo is all or nothing, so it would run out of time again)
-            let why = "not redone: some raws were not checked before the time ran out, so the JPEGs stay. Run Delete JPEGs, Keep Raws again instead";
+            let why = "not redone: some originals were not checked before the time ran out, so the JPEGs and HEIFs stay. Run Delete JPEGs and HEIFs, Keep Originals again instead";
             Err(EngineError::Other(why.into()))
         } else {
-            Err(EngineError::Other("not redone: a JPEG's raw cannot be opened or has changed, so the JPEG stays".into()))
+            Err(EngineError::Other("not redone: the original of a JPEG or HEIF cannot be opened or has changed, so it stays".into()))
         }
     }
 
@@ -4613,8 +4613,8 @@ impl Session {
     }
 }
 
-/// The undo step of Delete JPEGs, Keep Raws, also when its JPEGs went to the Trash.
-pub(crate) const KEEP_RAWS_LABEL: &str = "Delete JPEGs of RAW+JPEG Pairs";
+/// The undo step of Delete JPEGs and HEIFs, Keep Originals, also when its JPEGs went to the Trash.
+pub(crate) const KEEP_RAWS_LABEL: &str = "Delete JPEGs and HEIFs of Pairs";
 
 /// What [`Session::visible`] (or [`Session::source_total`]) was worked out from. Compared every frame, so without
 /// formatting or copying anything.

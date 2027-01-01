@@ -23,6 +23,11 @@
 //! demo photos and photos only browsed in Local never pair, and a pair one of whose photos is
 //! already in a stack is left alone: also a pair that was stacked before a second JPEG or raw of
 //! its name was imported, as an import takes no stack apart.
+//!
+//! A pair can also be made by hand ([`Catalog::hand_pairs`]), for files the rule does not find: a scanned negative's TIFF
+//! and the HEIF made from it, under two names and dated weeks apart. Such a pair is noted as made by hand
+//! ([`RawJpegPair::by_hand`]). It is a pair while its stack holds just the two, whatever their names, folders and dates,
+//! and Keep RAW+JPEG Pairs Stacked, which is about the pairs the rule finds, leaves it alone.
 
 use std::collections::{HashMap, HashSet};
 
@@ -36,18 +41,24 @@ use crate::{Catalog, MediaKind, Op, Photo, PhotoId, Stack};
 /// instead of a JPEG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RawJpegPair {
+    /// The raw. In a pair made by hand, the photo the JPEG or HEIF was made from, of any kind: a TIFF, say.
     pub raw: PhotoId,
     pub jpeg: PhotoId,
+    /// Somebody paired the two by hand ([`Catalog::hand_pairs`]); the rule was not asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
 }
 
 impl RawJpegPair {
     /// The pair as a stack, top first: the raw, unless the raw can only be shown from its embedded
     /// preview (`preview_only`, e.g. a Nikon High Efficiency NEF this build does not decode). Then
     /// the camera's full-size JPEG is the better photo to look at and edit, and goes on top. The file the user edited is
-    /// their version of the picture and goes on top either way; when they edited both, the raw does.
+    /// their version of the picture and goes on top either way; when they edited both, the raw does. (In a pair made by
+    /// hand, a photo that is no raw is shown whole, and goes on top as a raw that develops does.)
     pub fn stack_order(&self, cat: &Catalog) -> [PhotoId; 2] {
         let jpeg_edited = cat.photo(self.jpeg).is_some_and(|p| p.is_edited());
-        let raw_first = cat.photo(self.raw).is_some_and(|p| p.is_edited() || p.develops_raw() && !jpeg_edited);
+        let whole = |p: &Photo| p.kind != MediaKind::Raw || p.develops_raw();
+        let raw_first = cat.photo(self.raw).is_some_and(|p| p.is_edited() || whole(p) && !jpeg_edited);
         if raw_first { [self.raw, self.jpeg] } else { [self.jpeg, self.raw] }
     }
 }
@@ -83,6 +94,13 @@ fn may_pair(p: &Photo) -> bool {
     !p.deleted && !p.local && p.copy_of.is_none() && matches!(p.source, crate::Source::File { .. }) && (p.kind == MediaKind::Raw || is_companion(p))
 }
 
+/// Whether `p` may be one half of a pair made by hand: a picture of any kind, in the library (not only browsed in
+/// Local), not in Recently Deleted, not a virtual copy, and backed by a file.
+fn may_pair_by_hand(p: &Photo) -> bool {
+    let picture = matches!(p.kind, MediaKind::Raw | MediaKind::Image);
+    picture && !p.deleted && !p.local && p.copy_of.is_none() && matches!(p.source, crate::Source::File { .. })
+}
+
 /// Seconds apart two files of one shot may be dated (a file that states no capture time is dated by its file).
 const SAME_SHOT_SECONDS: i64 = 2;
 
@@ -99,6 +117,11 @@ fn pair_key(p: &Photo) -> Option<(String, String)> {
     if !may_pair(p) {
         return None;
     }
+    folder_and_stem(p)
+}
+
+/// The folder `p` is in and its file name's stem (lower case).
+fn folder_and_stem(p: &Photo) -> Option<(String, String)> {
     let folder = match &p.source {
         // (a `\\` in a Unix path is a character of a name: `/a\\b/X.NEF` is not beside `/a/b/X.JPG`)
         crate::Source::File { path } if !cfg!(windows) && path.starts_with('/') && path.contains('\\') => {
@@ -135,10 +158,13 @@ impl Catalog {
         pairs
     }
 
-    /// [`Catalog::raw_jpeg_pairs`], with the pairs whose photos are in a stack too.
+    /// [`Catalog::raw_jpeg_pairs`], with the pairs whose photos are in a stack too, and the pairs made by hand. A photo
+    /// paired by hand is in that pair alone: the rule does not pair it with another photo of its name.
     pub fn raw_jpeg_pairs_stacked_or_not(&self, ids: &[PhotoId]) -> Vec<RawJpegPair> {
-        let wanted: HashSet<(String, String)> = ids.iter().filter_map(|id| self.photos.get(id)).filter_map(|p| pair_key(p)).collect();
-        if wanted.is_empty() {
+        let by_hand: HashMap<PhotoId, RawJpegPair> = ids.iter().filter_map(|id| Some((*id, self.hand_pair_stack(*id)?))).collect();
+        let found = |id: &&PhotoId| !by_hand.contains_key(id);
+        let wanted: HashSet<(String, String)> = ids.iter().filter(found).filter_map(|id| self.photos.get(id)).filter_map(|p| pair_key(p)).collect();
+        if wanted.is_empty() && by_hand.is_empty() {
             return Vec::new();
         }
         let stems: HashSet<String> = wanted.iter().map(|(_, s)| s.clone()).collect();
@@ -157,13 +183,21 @@ impl Catalog {
         let mut seen: HashSet<PhotoId> = HashSet::new();
         let mut out = Vec::new();
         for id in ids {
+            if let Some(pair) = by_hand.get(id) {
+                if seen.insert(pair.raw) {
+                    out.push(*pair);
+                }
+                continue;
+            }
             let Some(key) = self.photos.get(id).and_then(|p| pair_key(p)) else { continue };
             let Some((raws, jpegs)) = groups.get(&key) else { continue };
             if let ([raw], [jpeg]) = (raws.as_slice(), jpegs.as_slice())
-                && self.one_shot(RawJpegPair { raw: *raw, jpeg: *jpeg })
+                && self.one_shot(RawJpegPair { raw: *raw, jpeg: *jpeg, by_hand: false })
+                && self.hand_pair_stack(*raw).is_none()
+                && self.hand_pair_stack(*jpeg).is_none()
                 && seen.insert(*raw)
             {
-                out.push(RawJpegPair { raw: *raw, jpeg: *jpeg });
+                out.push(RawJpegPair { raw: *raw, jpeg: *jpeg, by_hand: false });
             }
         }
         out
@@ -193,10 +227,88 @@ impl Catalog {
         ops
     }
 
+    /// The pairs to make by hand of `ids`, in their order. Two photos are a pair when just one of them is a JPEG or HEIF:
+    /// nothing else is asked, as somebody chose the two. Of more photos, a JPEG or HEIF pairs with the one other photo
+    /// of its folder that has its name, or a name that one of the two goes on from after a character that is no letter
+    /// or digit (`shot1.heic` with `shot1-scan.tif`, not with `shot10-scan.tif`). Where two photos fit, or
+    /// the one that fits also fits another JPEG or HEIF, none is paired. Left alone: a video, a virtual copy, a photo in
+    /// Recently Deleted or only browsed in Local, a photo stacked with any photo but the one it would pair with, and two
+    /// that are a pair already.
+    pub fn hand_pairs(&self, ids: &[PhotoId]) -> Vec<RawJpegPair> {
+        let mut chosen = HashSet::new();
+        let photos: Vec<&Photo> = ids.iter().filter(|id| chosen.insert(**id)).filter_map(|id| self.photos.get(id).map(|p| &**p)).collect();
+        let (jpegs, others): (Vec<&Photo>, Vec<&Photo>) = photos.iter().copied().filter(|p| may_pair_by_hand(p)).partition(|p| is_companion(p));
+        let pair = |raw: &Photo, jpeg: &Photo| RawJpegPair { raw: raw.id, jpeg: jpeg.id, by_hand: true };
+        let mut pairs = Vec::new();
+        if chosen.len() == 2 {
+            if let ([raw], [jpeg]) = (others.as_slice(), jpegs.as_slice()) {
+                pairs.push(pair(raw, jpeg));
+            }
+        } else {
+            // by folder and stem, and for a stem by what it may go on from (`a_b-c`: `a` and `a_b`)
+            let names = |side: &[&Photo]| {
+                let mut names: HashMap<(String, String), Vec<PhotoId>> = HashMap::new();
+                side.iter().filter_map(|p| Some((folder_and_stem(p)?, p.id))).for_each(|(name, id)| names.entry(name).or_default().push(id));
+                names
+            };
+            let heads = |stem: &str| -> Vec<String> {
+                let cuts = stem.char_indices().filter(|(at, c)| *at > 0 && !c.is_alphanumeric()).map(|(at, _)| at);
+                cuts.chain([stem.len()]).filter_map(|at| stem.get(..at)).map(str::to_string).collect()
+            };
+            let (raw_names, jpeg_names) = (names(&others), names(&jpegs));
+            // (jpeg, raw) of every two that fit, each once
+            let mut fits: HashSet<(PhotoId, PhotoId)> = HashSet::new();
+            for (this, that, jpeg_first) in [(&jpeg_names, &raw_names, true), (&raw_names, &jpeg_names, false)] {
+                for ((folder, stem), here) in this {
+                    for there in heads(stem).into_iter().filter_map(|head| that.get(&(folder.clone(), head))) {
+                        let both = here.iter().flat_map(|a| there.iter().map(move |b| if jpeg_first { (*a, *b) } else { (*b, *a) }));
+                        fits.extend(both);
+                    }
+                }
+            }
+            let mut times: HashMap<PhotoId, usize> = HashMap::new();
+            fits.iter().flat_map(|(jpeg, raw)| [jpeg, raw]).for_each(|id| *times.entry(*id).or_default() += 1);
+            let alone = |id: &PhotoId| times.get(id) == Some(&1);
+            let partner: HashMap<PhotoId, PhotoId> = fits.iter().filter(|(jpeg, raw)| alone(jpeg) && alone(raw)).copied().collect();
+            let photo = |id: &PhotoId| self.photos.get(id).map(|p| &**p);
+            pairs.extend(jpegs.iter().filter_map(|jpeg| Some(pair(photo(partner.get(&jpeg.id)?)?, jpeg))));
+        }
+        let free = |id: PhotoId, with: PhotoId| self.stack_of(id).is_none_or(|s| s.photos.len() == 2 && s.photos.contains(&with));
+        pairs.retain(|p| free(p.raw, p.jpeg) && free(p.jpeg, p.raw) && self.raw_jpeg_pair_stack(p.raw).is_none());
+        pairs
+    }
+
+    /// Ops that stack each pair of [`Catalog::hand_pairs`] (collapsed, top as [`RawJpegPair::stack_order`] says) and note
+    /// it as made by hand. A stack of just the two is made anew with the note. Empty when there is nothing to do.
+    pub fn hand_pair_ops(&mut self, pairs: &[RawJpegPair]) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for pair in pairs {
+            let mut theirs: Vec<crate::StackId> = [pair.raw, pair.jpeg].iter().filter_map(|id| self.stack_of(*id)).map(|s| s.id).collect();
+            theirs.dedup();
+            ops.extend(theirs.into_iter().map(|id| Op::RemoveStack { id }));
+            let photos = pair.stack_order(self).to_vec();
+            ops.push(Op::AddStack { stack: Stack { id: self.alloc_stack_id(), photos, collapsed: true, pair: Some(*pair) } });
+        }
+        ops
+    }
+
+    /// The pair made by hand that `photo`'s stack is: the stack notes it and holds just its two photos, both still
+    /// pictures of the library.
+    fn hand_pair_stack(&self, photo: PhotoId) -> Option<RawJpegPair> {
+        let st = self.stack_of(photo)?;
+        let pair = st.pair.filter(|pair| pair.by_hand)?;
+        let just_them = st.photos.len() == 2 && st.photos.contains(&pair.raw) && st.photos.contains(&pair.jpeg) && pair.raw != pair.jpeg;
+        let both = [pair.raw, pair.jpeg].iter().all(|id| self.photos.get(id).is_some_and(|p| may_pair_by_hand(p)));
+        (just_them && both).then_some(pair)
+    }
+
     /// The RAW+JPEG pair a stack of exactly two photos is: one raw and one companion with the same
-    /// folder and stem, stacked as a pair by LightCraft or dated as one shot (`None` for any other stack). Before a file
-    /// goes because of the other one, ask [`Catalog::raw_jpeg_pairs_going_whole`].
+    /// folder and stem, stacked as a pair by LightCraft or dated as one shot, or two photos paired by hand (`None` for
+    /// any other stack). Before a file goes because of the other one, ask [`Catalog::raw_jpeg_pairs_going_whole`].
     pub fn raw_jpeg_pair_stack(&self, photo: PhotoId) -> Option<RawJpegPair> {
+        if let Some(pair) = self.hand_pair_stack(photo) {
+            return Some(pair);
+        }
         let st = self.stack_of(photo)?;
         let [a, b] = st.photos.as_slice() else { return None };
         let (pa, pb) = (self.photos.get(a)?, self.photos.get(b)?);
@@ -204,8 +316,8 @@ impl Catalog {
             return None;
         }
         let pair = match (pa.kind == MediaKind::Raw, pb.kind == MediaKind::Raw) {
-            (true, false) => RawJpegPair { raw: *a, jpeg: *b },
-            (false, true) => RawJpegPair { raw: *b, jpeg: *a },
+            (true, false) => RawJpegPair { raw: *a, jpeg: *b, by_hand: false },
+            (false, true) => RawJpegPair { raw: *b, jpeg: *a, by_hand: false },
             _ => return None,
         };
         self.one_shot(pair).then_some(pair)
@@ -243,13 +355,13 @@ impl Catalog {
     }
 
     /// The stacked RAW+JPEG pairs ([`Catalog::raw_jpeg_pair_stack`]) that are pairs no more once `relinks`
-    /// ([`Op::Relink`]) are applied, each once.
+    /// ([`Op::Relink`]) are applied, each once. A pair made by hand does not go by names and folders, and stays one.
     pub fn raw_jpeg_pairs_parted_by(&self, relinks: &[Op]) -> Vec<RawJpegPair> {
         let mut pairs: HashMap<PhotoId, RawJpegPair> = HashMap::new();
         let mut moved: HashMap<PhotoId, Photo> = HashMap::new();
         for op in relinks {
             let Op::Relink { id, file_name, source, .. } = op else { continue };
-            let (Some(pair), Some(p)) = (self.raw_jpeg_pair_stack(*id), self.photos.get(id)) else { continue };
+            let (Some(pair), Some(p)) = (self.raw_jpeg_pair_stack(*id).filter(|pair| !pair.by_hand), self.photos.get(id)) else { continue };
             let mut p = Photo::clone(p);
             p.file_name.clone_from(file_name);
             p.source = source.clone();
@@ -261,9 +373,10 @@ impl Catalog {
     }
 
     /// Ops that take every RAW+JPEG pair's stack apart ([`Catalog::raw_jpeg_pair_stack`]); a stack with any other photo
-    /// in it stays.
+    /// in it stays, and so does a pair made by hand.
     pub fn raw_jpeg_unstack_ops(&self) -> Vec<Op> {
-        self.stacks.values().filter(|s| self.raw_jpeg_pair_stack(s.top()).is_some()).map(|s| Op::RemoveStack { id: s.id }).collect()
+        let found = |s: &&Stack| self.raw_jpeg_pair_stack(s.top()).is_some_and(|pair| !pair.by_hand);
+        self.stacks.values().filter(found).map(|s| Op::RemoveStack { id: s.id }).collect()
     }
 
     /// After `photos` were re-probed (a raw now decodes, or only shows its preview): ops that put the

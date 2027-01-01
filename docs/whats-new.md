@@ -18,8 +18,14 @@
   file.
 - Turning it off takes the pairs apart again. Photo ▸ Stack ▸ Stack RAW+JPEG Pairs stacks pairs without turning it
   on: those of the selected photos when several are selected, else those of all the photos shown.
-- Photo ▸ Stack ▸ Delete JPEGs, Keep Raws (also in the right-click menu) moves the JPEG of each selected pair to
-  Recently Deleted, stacked or not, and leaves every other photo alone. A JPEG stays when its raw shows only its
+- Photo ▸ Stack ▸ Pair Selected Photos (also in the right-click menu, under Stack) pairs files the rule does not
+  find: a scanned negative's TIFF and the HEIF made from it, say, under two names and dated weeks apart. Select the
+  two, one of them a JPEG or HEIF. Or select many: each JPEG or HEIF then pairs with the one selected photo in its
+  folder that has its name, or a name that one of the two goes on from (`shot1.heic` and `shot1-scan.tif`).
+  Such a pair is one photo as the others are, until you ungroup its stack. Turning the setting off leaves it.
+- Photo ▸ Stack ▸ Delete JPEGs and HEIFs, Keep Originals (also in the right-click menu) moves the JPEG or HEIF of
+  each selected pair to Recently Deleted, stacked or not, and leaves every other photo alone. In a pair made by hand
+  the original may be a TIFF or another picture, and is checked as a raw is. A JPEG stays when its raw shows only its
   embedded preview, or its raw's file, read at the moment the JPEG would go, is not the one the library recorded
   (missing, damaged or replaced) or can't be decoded. A JPEG with edits or saved versions of its own stays too, and
   the notice counts it. That also holds for Move Files to Trash from the question, erasing, and Redo. Reading the raws

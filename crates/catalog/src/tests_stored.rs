@@ -275,8 +275,17 @@ fn fixture_ops(version: u32) -> Vec<Op> {
         let mut photo = Photo::new(PhotoId(11), Source::File { path }, "IMG_0010.JPG", "JPEG", 4032, 3024, "2026-10-11T10:00:00");
         Arc::make_mut(&mut photo.develop).process = lightcraft_develop::Process::V41.version();
         ops.push(Op::AddPhoto { photo: Box::new(photo) });
-        let pair = crate::raw_jpeg::RawJpegPair { raw: PhotoId(10), jpeg: PhotoId(11) };
+        let pair = crate::raw_jpeg::RawJpegPair { raw: PhotoId(10), jpeg: PhotoId(11), by_hand: false };
         ops.push(Op::AddStack { stack: Stack { id: StackId(42), photos: vec![pair.raw, pair.jpeg], collapsed: true, pair: Some(pair) } });
+        // and a pair made by hand: a scan and the HEIF made from it, under two names
+        for (id, name, format) in [(12, "shot1-scan.tif", "TIFF"), (13, "shot1.heic", "HEIF")] {
+            let path = format!("/pictures/2019/trip/{name}");
+            let mut photo = Photo::new(PhotoId(id), Source::File { path }, name, format, 4032, 3024, "2026-10-11T10:00:00");
+            Arc::make_mut(&mut photo.develop).process = lightcraft_develop::Process::V41.version();
+            ops.push(Op::AddPhoto { photo: Box::new(photo) });
+        }
+        let pair = crate::raw_jpeg::RawJpegPair { raw: PhotoId(12), jpeg: PhotoId(13), by_hand: true };
+        ops.push(Op::AddStack { stack: Stack { id: StackId(43), photos: vec![pair.raw, pair.jpeg], collapsed: true, pair: Some(pair) } });
     }
     ops
 }

@@ -347,7 +347,7 @@ fn only_a_stack_that_is_surely_a_pair_goes_whole() {
     let reopened = Catalog::from_snapshot(&c.to_snapshot()).unwrap();
     for c in [&c, &reopened] {
         assert!(whole(c, raw) && whole(c, jpg));
-        assert!(!c.raw_jpeg_pairs_stacked_or_not(&[jpg]).is_empty(), "Delete JPEGs, Keep Raws finds it too");
+        assert!(!c.raw_jpeg_pairs_stacked_or_not(&[jpg]).is_empty(), "Delete JPEGs and HEIFs, Keep Originals finds it too");
     }
 
     // the note goes with the stack: grouped again by hand, they are two photos dated an hour apart
@@ -367,4 +367,102 @@ fn only_a_stack_that_is_surely_a_pair_goes_whole() {
     assert!(whole(&c, raw));
     add(&mut c, "/s/B.jpeg", false);
     assert!(!whole(&c, raw), "which of the two JPEGs is the raw's?");
+}
+
+/// A file of any kind at `path`, dated `day` of November.
+fn add_at(c: &mut Catalog, path: &str, day: u32) -> PhotoId {
+    let id = add(c, path, false);
+    c.apply(Op::SetCaptured { id, captured: Some(format!("2026-11-{day:02}T10:00:00")) }).unwrap();
+    id
+}
+
+fn pair_by_hand(c: &mut Catalog, ids: &[PhotoId]) -> Vec<(PhotoId, PhotoId)> {
+    let pairs = c.hand_pairs(ids);
+    let ops = c.hand_pair_ops(&pairs);
+    c.apply(Op::Batch { ops }).unwrap();
+    pairs.into_iter().map(|p| (p.raw, p.jpeg)).collect()
+}
+
+/// Two photos somebody chose are a pair whatever their names and dates, the JPEG or HEIF under the photo it was made
+/// from: shown as one photo, deleted as one, and found by what asks for the pairs of a photo.
+#[test]
+fn two_photos_pair_by_hand_whatever_their_names_and_dates() {
+    let mut c = Catalog::new();
+    let scan = add_at(&mut c, "/roll/shot1-scan.tif", 20);
+    let heic = add_at(&mut c, "/roll/done/shot1.heic", 3);
+    assert!(pairs(&c, &[scan, heic]).is_empty(), "the rule does not find them");
+    assert_eq!(pair_by_hand(&mut c, &[heic, scan]), vec![(scan, heic)]);
+    let stack = c.stack_of(heic).unwrap();
+    assert!(stack.collapsed && stack.photos == [scan, heic], "{stack:?}");
+    let pair = c.raw_jpeg_pair_stack(heic).unwrap();
+    assert_eq!((pair.raw, pair.jpeg), (scan, heic));
+    assert_eq!(c.raw_jpeg_pairs_stacked_or_not(&[heic]), vec![pair]);
+    assert_eq!(c.raw_jpeg_pairs_going_whole(&[scan]).len(), 2);
+    assert_eq!(c.stands_for(c.photo(heic).unwrap()).id, scan);
+    // two JPEGs, or two photos that are neither, do not say which was made from which
+    let (a, b) = (add(&mut c, "/roll/a.jpg", false), add(&mut c, "/roll/b.heic", false));
+    let (t, u) = (add(&mut c, "/roll/t.tif", false), add(&mut c, "/roll/u.png", false));
+    assert!(c.hand_pairs(&[a, b]).is_empty() && c.hand_pairs(&[t, u]).is_empty());
+    assert!(c.hand_pairs(&[a, a]).is_empty() && c.hand_pairs(&[heic, t]).is_empty(), "one photo, and one in a pair already");
+}
+
+/// Of many photos, a JPEG or HEIF pairs with the one photo of its folder whose name is its own or goes on from it, and
+/// stays alone where that leaves a choice.
+#[test]
+fn many_photos_pair_by_hand_by_their_names() {
+    let mut c = Catalog::new();
+    let mut roll = Vec::new();
+    for n in [1, 10, 11] {
+        roll.push((add_at(&mut c, &format!("/roll/Shot{n}-scan.tif"), 20), add_at(&mut c, &format!("/roll/shot{n}.heic"), 3)));
+    }
+    // the same name, a name that goes on from the TIFF's, and another folder
+    let same = (add(&mut c, "/roll/scan7.tif", false), add(&mut c, "/roll/scan7.jpg", false));
+    let longer = (add(&mut c, "/roll/plate.tif", false), add(&mut c, "/roll/plate-final.jpg", false));
+    let away = [add(&mut c, "/roll/far.tif", false), add(&mut c, "/other/far.jpg", false)];
+    // two that fit one JPEG, and one that fits two
+    let two = [add(&mut c, "/roll/x.heic", false), add(&mut c, "/roll/x_1.tif", false), add(&mut c, "/roll/x_2.tif", false)];
+    let twice = [add(&mut c, "/roll/y.tif", false), add(&mut c, "/roll/y.jpg", false), add(&mut c, "/roll/y (1).heic", false)];
+    let all: Vec<PhotoId> = c.photos().map(|p| p.id).collect();
+    let mut made = pair_by_hand(&mut c, &all);
+    made.sort();
+    let mut expected: Vec<(PhotoId, PhotoId)> = roll.iter().copied().chain([same, longer]).collect();
+    expected.sort();
+    assert_eq!(made, expected);
+    assert!(away.iter().chain(&two).chain(&twice).all(|id| c.stack_of(*id).is_none()));
+    assert!(c.hand_pairs(&all).is_empty(), "nothing is paired twice");
+}
+
+/// A pair made by hand ends with its stack, not with a name, a folder or the switch for the pairs the rule finds. Its
+/// JPEG is in that pair alone.
+#[test]
+fn a_pair_made_by_hand_stays_one_until_its_stack_changes() {
+    let mut c = Catalog::new();
+    let raw = add(&mut c, "/s/IMG_1.CR3", true);
+    let jpeg = add(&mut c, "/s/IMG_1.JPG", false);
+    let scan = add(&mut c, "/s/scan.tif", false);
+    assert_eq!(pair_by_hand(&mut c, &[scan, jpeg]), vec![(scan, jpeg)]);
+    assert!(c.raw_jpeg_pairs_stacked_or_not(&[raw]).is_empty(), "the raw of its name has no claim on it");
+    assert!(c.raw_jpeg_unstack_ops().is_empty());
+    let moved = Op::Relink {
+        id: jpeg,
+        file_name: "other.JPG".into(),
+        source: Source::File { path: "/elsewhere/other.JPG".into() },
+        format: None,
+        kind: None,
+    };
+    assert!(c.raw_jpeg_pairs_parted_by(std::slice::from_ref(&moved)).is_empty());
+    c.apply(moved).unwrap();
+    assert!(c.raw_jpeg_pair_stack(scan).is_some());
+    // a stack of just the two, made as any stack is, becomes the pair
+    let (t, h) = (add(&mut c, "/s/t.tif", false), add(&mut c, "/s/h.heic", false));
+    let grouped = c.group_ops(h, &[h, t], false).unwrap();
+    c.apply(grouped).unwrap();
+    assert!(c.raw_jpeg_pair_stack(t).is_none());
+    assert_eq!(pair_by_hand(&mut c, &[t, h]), vec![(t, h)]);
+    assert!(c.raw_jpeg_pair_stack(t).is_some() && c.stack_of(t).unwrap().collapsed);
+    // a third photo in the stack, and it is a stack like any other
+    let third = add(&mut c, "/s/third.tif", false);
+    let grouped = c.group_ops(scan, &[scan, jpeg, third], true).unwrap();
+    c.apply(grouped).unwrap();
+    assert!(c.raw_jpeg_pair_stack(scan).is_none() && c.raw_jpeg_pairs_going_whole(&[scan]).is_empty());
 }

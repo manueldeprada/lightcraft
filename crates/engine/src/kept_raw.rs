@@ -1,4 +1,6 @@
-//! The raw that stands in for a JPEG which Delete JPEGs, Keep Raws removes.
+//! The raw that stands in for a JPEG which Delete JPEGs and HEIFs, Keep Originals removes. In a pair made by hand the
+//! one that stays may be a picture of another kind (a TIFF); it is checked the same way, and has to open where a raw has
+//! to develop.
 //!
 //! A JPEG goes only while the raw paired with it, the one reviewed, is still that raw: the same
 //! photo of the library, its file holding the bytes the library recorded, and those bytes decoded
@@ -29,6 +31,8 @@ pub struct KeptRaw {
     path: String,
     size: u64,
     bytes: Bytes,
+    /// A raw, which has to develop from its sensor data. A picture of another kind has to open.
+    sensor: bool,
     seen: Seen,
 }
 
@@ -87,7 +91,8 @@ impl KeptRaw {
         }
         let raw = s.catalog.photo(pair.raw)?;
         let path = raw.library_file()?;
-        if raw.deleted || !raw.develops_raw() || raw.preview_only_stale() || raw.file_size == 0 {
+        let sensor = raw.kind == lightcraft_catalog::MediaKind::Raw;
+        if raw.deleted || sensor && !raw.develops_raw() || raw.preview_only_stale() || raw.file_size == 0 {
             return None;
         }
         Some(KeptRaw {
@@ -96,6 +101,7 @@ impl KeptRaw {
             path: path.to_string(),
             size: raw.file_size,
             bytes: recorded_bytes(raw, path)?,
+            sensor,
             seen: Seen::Unread,
         })
     }
@@ -122,7 +128,8 @@ impl KeptRaw {
 
     /// The same pair and the same record of the raw, whether or not either has been read.
     pub(crate) fn same(&self, other: &KeptRaw) -> bool {
-        (self.jpeg, self.raw, &self.path, self.size, &self.bytes) == (other.jpeg, other.raw, &other.path, other.size, &other.bytes)
+        (self.jpeg, self.raw, &self.path, self.size, &self.bytes, self.sensor)
+            == (other.jpeg, other.raw, &other.path, other.size, &other.bytes, other.sensor)
     }
 
     /// Whether the reading ahead ended before it came to an answer for this raw: nothing is known against it.
@@ -188,15 +195,16 @@ impl KeptRaw {
         {
             return false;
         }
-        tick() && develops(whole)
+        tick() && develops(whole, self.sensor)
     }
 }
 
-/// Whether a raw's `bytes` develop from the sensor data, as the app shows and exports them: not from an embedded preview.
-fn develops(bytes: Vec<u8>) -> bool {
+/// Whether `bytes` open as the app shows and exports them: a raw (`sensor`) from its sensor data, not from an embedded
+/// preview.
+fn develops(bytes: Vec<u8>, sensor: bool) -> bool {
     const EDGE: usize = 256;
-    crate::guard::catch("Checking a raw", || crate::files::load_vec(bytes, EDGE, crate::media::RawDecode::default()).is_ok_and(|(_, src)| src.raw))
-        .unwrap_or(false)
+    let opens = || crate::files::load_vec(bytes, EDGE, crate::media::RawDecode::default()).is_ok_and(|(_, src)| src.raw || !sensor);
+    crate::guard::catch("Checking an original", opens).unwrap_or(false)
 }
 
 fn recorded_bytes(raw: &Photo, path: &str) -> Option<Bytes> {
@@ -310,7 +318,7 @@ impl Session {
         (!raws.is_empty()).then_some((raws, params))
     }
 
-    /// The raws the next Redo needs, when it is a Delete JPEGs, Keep Raws step whose raws the library still has.
+    /// The raws the next Redo needs, when it is a Delete JPEGs and HEIFs, Keep Originals step whose raws the library still has.
     pub fn redo_kept_raws(&self) -> Option<Vec<KeptRaw>> {
         let step = self.redo.last().filter(|e| e.label == crate::KEEP_RAWS_LABEL)?;
         KeptRaw::all_in_library(self, &step.kept_raws).then(|| step.kept_raws.clone())

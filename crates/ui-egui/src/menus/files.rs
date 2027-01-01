@@ -39,7 +39,7 @@ pub fn confirm_delete(app: &mut LightcraftApp) -> bool {
     ask_to_delete(app, "photo.delete", ids, &[], Vec::new())
 }
 
-/// [`confirm_delete`] for Delete JPEGs, Keep Raws. With the setting on, the menu's own run never happens: the files are
+/// [`confirm_delete`] for Delete JPEGs and HEIFs, Keep Originals. With the setting on, the menu's own run never happens: the files are
 /// read when the question is answered, and a look taken here that found nothing must not let an unasked one delete.
 pub fn confirm_delete_jpegs(app: &mut LightcraftApp) -> bool {
     if !app.ui.settings.confirm_delete {
@@ -51,7 +51,7 @@ pub fn confirm_delete_jpegs(app: &mut LightcraftApp) -> bool {
     if !ask_to_delete(app, "photo.deletePairJpegs", jpegs, &kept, raws) {
         // nothing to ask about: run for its notice, allowed to delete no pair
         if let Err(e) = app.run("photo.deletePairJpegs", json!({"reviewed": []})) {
-            log::warn!("Delete JPEGs, Keep Raws: {e}");
+            log::warn!("Delete JPEGs and HEIFs, Keep Originals: {e}");
         }
     }
     true
@@ -67,7 +67,7 @@ pub struct DeleteAsked {
     /// The files the question was about, as they were: those to go, and the raws that stay for them. An answer holds only
     /// while each is there and still that file (a relink keeps the id and changes the file).
     pub files: Vec<AskedFile>,
-    /// Delete JPEGs, Keep Raws: the pairs asked about. No other JPEG goes, and none for another raw.
+    /// Delete JPEGs and HEIFs, Keep Originals: the pairs asked about. No other JPEG goes, and none for another raw.
     pub raws: Vec<KeptRaw>,
 }
 

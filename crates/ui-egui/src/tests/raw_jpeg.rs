@@ -336,3 +336,27 @@ fn erasing_after_the_trash_question_reads_the_raw_in_the_background() {
         assert_eq!(h.app.session.catalog.photo(jpg).is_some(), !unchanged);
     }
 }
+
+/// Pair Selected Photos says what it did: a pair it made, and that it made none of two photos that do not tell which
+/// was made from which.
+#[test]
+fn pairing_by_hand_says_what_it_did() {
+    let (mut h, raw, jpg, _dir) = with_pair("by-hand");
+    let said = |h: &Headless| h.app.ui.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+    let stacks = |h: &Headless| h.app.session.catalog.stacks().count();
+    // a third file: another raw, under another name
+    let other = h.app.session.visible_cloned().into_iter().find(|id| ![raw, jpg].contains(id)).unwrap();
+    let mut p = Photo::clone(h.app.session.catalog.photo(other).unwrap());
+    (p.kind, p.file_name) = (MediaKind::Raw, "scan.NEF".into());
+    p.source = Source::File { path: _dir.0.join("scan.NEF").to_string_lossy().to_string() };
+    h.app.session.catalog.apply(Op::RemovePhoto { id: other }).unwrap();
+    h.app.session.catalog.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+
+    h.app.run("library.select", json!({"ids": [raw.0, other.0]})).unwrap();
+    crate::menubar::run_item(&mut h.app, "stack.pair", json!({})).unwrap();
+    assert!(stacks(&h) == 0 && said(&h).starts_with("No pair made"), "{}", said(&h));
+    h.app.run("library.select", json!({"ids": [other.0, jpg.0]})).unwrap();
+    crate::menubar::run_item(&mut h.app, "stack.pair", json!({})).unwrap();
+    assert!(stacks(&h) == 1 && said(&h).starts_with("1 pair made"), "{}", said(&h));
+    assert_eq!(h.app.session.catalog.raw_jpeg_pair_stack(jpg).map(|pair| pair.raw), Some(other));
+}

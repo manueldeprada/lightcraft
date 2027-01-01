@@ -374,11 +374,45 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "stack.pair",
+            "Pair Selected Photos",
+            ["Photo", "Stack"],
+            None,
+            "{ids?, preview?: bool} → {stacks, photos, left: photos in no pair afterwards, already?: pairs that were there, preview?: true} — pairs photos by hand, for files stack.rawJpegPairs does not find (a scanned negative's TIFF and the HEIF made from it): each pair is stacked, collapsed, and is one photo from then on as a RAW+JPEG pair is (photo.delete takes both files, photo.deletePairJpegs the JPEG or HEIF), whatever the two are named and dated, until its stack is taken apart or gets another photo. Two photos pair when just one of them is a JPEG or HEIF; it goes under the other, unless it alone is edited. Of more photos, each JPEG or HEIF pairs with the one photo among them, in its folder, that has its name, or a name that one of the two goes on from after a character that is no letter or digit (shot1.heic and shot1-scan.tif); where two fit, none is paired. Videos, virtual copies, photos in Recently Deleted, photos stacked with any other photo and pairs there already are left. A selected collapsed stack counts whole. One undo step; Ungroup Stack takes a pair apart, and stack.keepRawJpegPairs off does not",
+            has_selection,
+            |s, p| {
+                let named = ["ids", "id"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()));
+                let mut targets = s.targets(p)?;
+                if !named {
+                    // (a collapsed stack shows one photo, and is what was picked)
+                    targets = s.catalog.with_collapsed_stacks(&targets);
+                }
+                let pairs = s.catalog.hand_pairs(&targets);
+                let new: HashSet<PhotoId> = pairs.iter().flat_map(|pair| [pair.raw, pair.jpeg]).collect();
+                let chosen: HashSet<PhotoId> = targets.iter().copied().collect();
+                let there: HashSet<PhotoId> = chosen.iter().filter_map(|id| s.catalog.raw_jpeg_pair_stack(*id)).map(|pair| pair.raw).collect();
+                let left = chosen.iter().filter(|id| !new.contains(id) && s.catalog.raw_jpeg_pair_stack(**id).is_none()).count();
+                let mut out = json!({"stacks": pairs.len(), "photos": pairs.len() * 2, "left": left});
+                if !there.is_empty() {
+                    out["already"] = json!(there.len());
+                }
+                if bool_or(p, "preview", false) {
+                    out["preview"] = json!(true);
+                    return Ok(out);
+                }
+                s.end_interaction()?;
+                let ops = s.catalog.hand_pair_ops(&pairs);
+                commit_ops(s, "Pair Photos", ops)?;
+                fix_selection(s);
+                Ok(out)
+            }
+        ),
+        cmd!(
             "stack.keepRawJpegPairs",
             "Keep RAW+JPEG Pairs Stacked",
             ["View", "Stacks"],
             None,
-            "{on?: bool (toggles when omitted)} → {on, stacks} — on: every RAW+JPEG pair in the library is stacked (as stack.rawJpegPairs {all: true}), and so are the pairs that imports, folder.synchronize, photo.addToLibrary, photo.restore and photo.duplicate add or bring back from then on (the library preference import.pairRawJpeg). Off: the pairs' stacks are taken apart; a stack with any other photo in it stays. `stacks` is how many stacks the call made or took apart, in one undo step; undo leaves the preference as it is. Off by default. Asking for the state it already has brings the stacks in line with it",
+            "{on?: bool (toggles when omitted)} → {on, stacks} — on: every RAW+JPEG pair in the library is stacked (as stack.rawJpegPairs {all: true}), and so are the pairs that imports, folder.synchronize, photo.addToLibrary, photo.restore and photo.duplicate add or bring back from then on (the library preference import.pairRawJpeg). Off: the pairs' stacks are taken apart; a stack with any other photo in it stays, and so does a pair made by hand (stack.pair). `stacks` is how many stacks the call made or took apart, in one undo step; undo leaves the preference as it is. Off by default. Asking for the state it already has brings the stacks in line with it",
             always,
             |s, p| {
                 let was = s.import_defaults.pair_raw_jpeg;

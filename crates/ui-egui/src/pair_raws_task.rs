@@ -1,6 +1,6 @@
 //! A JPEG goes only once its raw has been read and holds what the library recorded (`lightcraft_engine::check_raws`).
 //! In the window that reading is done on a worker thread, under a row in the activity stack that can stop, and the
-//! command that asked for it (Delete JPEGs, Keep Raws, its Redo, or erasing what it could not move to the Trash) runs
+//! command that asked for it (Delete JPEGs and HEIFs, Keep Originals, its Redo, or erasing what it could not move to the Trash) runs
 //! afterwards with what was read. Nothing has changed until then, so a stop, another library or a quit leaves all as
 //! it was. (Move Files to Trash reads the raws on its own worker, `trash_run`.)
 
@@ -15,7 +15,7 @@ use crate::i18n::tr;
 use crate::menus::AskedFile;
 use crate::{CommandError, LightcraftApp};
 
-pub(crate) const LABEL: &str = "Checking raws";
+pub(crate) const LABEL: &str = "Checking originals";
 const KIND: &str = "checkRaws";
 
 /// Start reading for the command `id`; `None` when it reads no raw and can run at once.
@@ -26,7 +26,7 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
     }
     let (raws, params) = app.session.raws_to_read(id, params)?;
     if app.tasks.is_running(LABEL) {
-        return Some(Err(tr("Raws are already being checked").to_string().into()));
+        return Some(Err(tr("Originals are already being checked").to_string().into()));
     }
     let count = raws.len();
     // the JPEGs as they are now: one relinked or replaced meanwhile is not the one asked about
@@ -53,11 +53,11 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
     };
     let started = crate::tasks::spawn_tracked(app, LABEL, KIND, cancel, work, move |app, ctx, checked| {
         let refused = if app.session.library_generation() != library {
-            Some(tr("Another library was opened while the raws were being checked: nothing was deleted").to_string())
+            Some(tr("Another library was opened while the originals were being checked: nothing was deleted").to_string())
         } else if stopped.load(Ordering::Relaxed) {
-            Some(tr("Stopped checking raws: nothing was deleted").to_string())
+            Some(tr("Stopped checking originals: nothing was deleted").to_string())
         } else if redo.is_some() && app.session.redo_kept_raws() != redo {
-            Some(tr("The library changed while the raws were being checked: nothing was redone").to_string())
+            Some(tr("The library changed while the originals were being checked: nothing was redone").to_string())
         } else {
             None
         };

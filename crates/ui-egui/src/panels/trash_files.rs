@@ -34,7 +34,7 @@ pub enum TrashAsk {
         library: u64,
         #[serde(skip)]
         local_folder: bool,
-        /// The answer to Delete JPEGs, Keep Raws, with the pairs that question was about: a JPEG goes only while its
+        /// The answer to Delete JPEGs and HEIFs, Keep Originals, with the pairs that question was about: a JPEG goes only while its
         /// raw is that one, unchanged, when it does.
         #[serde(skip)]
         keep_raws: Option<Vec<KeptRaw>>,
